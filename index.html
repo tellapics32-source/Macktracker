@@ -838,6 +838,7 @@
         <div id="saleLooseMsg" style="font-size:11px;line-height:1.6"></div>
         <button type="button" class="btn btn-ghost" id="saleLooseToggle" style="font-size:10px;white-space:nowrap" onclick="toggleSaleBagPanel()">Open a bag now</button>
       </div>
+      <button type="button" class="btn btn-ghost" id="salePreorderBtn" style="display:none;width:100%;justify-content:center;margin-top:8px;font-size:11px" onclick="makePreorder()">Customer paying anyway? Record as a pre-order (goods to follow)</button>
       <div id="saleBagPanel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
         <div class="form-row">
           <div class="form-group">
@@ -863,7 +864,7 @@
       <select class="form-select" id="salePayStatus" onchange="onSaleStatusChange()">
         <option value="paid">Paid in Full</option>
         <option value="partial">Partial Payment (goods taken)</option>
-        <option value="deposit">Deposit (goods NOT taken yet)</option>
+        <option value="deposit">Pre-order / Deposit (goods NOT delivered yet)</option>
         <option value="unpaid">Unpaid / Credit</option>
       </select>
     </div>
@@ -1546,7 +1547,7 @@ function _pendingRow(s) {
         <div style="font-size:10px;color:var(--text3);margin-top:2px">${esc(s.product_name)} · ${s.quantity_value} × ${s.quantity_type}</div>
         <div style="font-size:10px;color:var(--text3)">${fmtDate(s.date)}</div>
       </div>
-      <span class="badge ${isDeposit ? 'badge-amber' : 'badge-blue'}">${isDeposit ? '📦 DEPOSIT' : '💰 PARTIAL'}</span>
+      <span class="badge ${isDeposit ? 'badge-amber' : 'badge-blue'}">${isDeposit ? (balance > 0 ? '📦 DEPOSIT' : '📦 PAID · TO DELIVER') : '💰 PARTIAL'}</span>
     </div>
     <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">
       <div style="background:var(--bg2);border-radius:4px;padding:4px 8px;font-size:10px">
@@ -2956,7 +2957,8 @@ function currentItemFields(opts) {
 
   return {
     product_name, quantity_type, quantity_value, amount, category, discount,
-    payment_status: balance <= 0 ? 'paid' : status,
+    // A pre-order/deposit stays a pre-order even when paid in full — the goods are still owed.
+    payment_status: status === 'deposit' ? 'deposit' : (balance <= 0 ? 'paid' : status),
     paid_amount, balance: Math.max(0, balance), payments,
     payment_method: payments[0] ? payments[0].method : 'cash', // legacy field, kept for old code paths
   };
@@ -3022,7 +3024,7 @@ function removeCartItem(idx) {
 function statusBadge(status) {
   if (status === 'paid') return '<span class="badge badge-green" style="font-size:9px">PAID</span>';
   if (status === 'unpaid') return '<span class="badge badge-red" style="font-size:9px">UNPAID</span>';
-  if (status === 'deposit') return '<span class="badge badge-amber" style="font-size:9px">DEPOSIT</span>';
+  if (status === 'deposit') return '<span class="badge badge-amber" style="font-size:9px">PRE-ORDER</span>';
   return '<span class="badge badge-amber" style="font-size:9px">PARTIAL</span>';
 }
 
@@ -3313,25 +3315,58 @@ async function updateLooseBox() {
   const box = document.getElementById('saleLooseBox');
   if (!box) return;
   const type = document.getElementById('saleQtyType').value;
-  if (type !== 'loose') { box.style.display = 'none'; _saleBagOpenPanel = false; return; }
   const product = document.getElementById('saleProduct').value;
+  const status = document.getElementById('salePayStatus').value;
   const typed = parseFloat(document.getElementById('saleQty').value) || 0;
-  const inCart = saleCart.filter(i => i.quantity_type === 'loose' && i.product_name === product).reduce((a,i) => a + i.quantity_value, 0);
-  const inv = await dbGet('inventory', [product, 'loose']);
+  const msg = document.getElementById('saleLooseMsg');
+  const toggle = document.getElementById('saleLooseToggle');
+  const preBtn = document.getElementById('salePreorderBtn');
+  const panel = document.getElementById('saleBagPanel');
+
+  // Pre-order: the goods are owed, so no stock is needed or taken right now
+  if (status === 'deposit') {
+    if (typed <= 0) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    msg.style.color = 'var(--amber)';
+    msg.innerHTML = '📦 <b>Pre-order</b> — no stock is taken now. When the goods arrive, open this sale in <b>Pending</b> and tap <b>Deliver goods</b>.';
+    toggle.style.display = 'none'; preBtn.style.display = 'none'; panel.style.display = 'none'; _saleBagOpenPanel = false;
+    return;
+  }
+
+  // Only items that actually take stock count (not pre-orders already in the cart)
+  const inCart = saleCart.filter(i => i.quantity_type === type && i.product_name === product && i.payment_status !== 'deposit').reduce((a,i) => a + i.quantity_value, 0);
+  const inv = await dbGet('inventory', [product, type]);
   const available = r2(inv ? inv.current_stock : 0);
   const need = r2(typed + inCart);
   const short = r2(need - available);
+  const unit = type === 'loose' ? ' kg' : ' × ' + type;
+  const isLoose = type === 'loose';
+
+  if (!isLoose && !(short > 0)) { box.style.display = 'none'; _saleBagOpenPanel = false; return; }
   box.style.display = 'block';
-  const msg = document.getElementById('saleLooseMsg');
+  toggle.style.display = isLoose ? '' : 'none';
+  preBtn.style.display = short > 0 ? 'flex' : 'none';
+
   if (short > 0) {
     msg.style.color = 'var(--red)';
-    msg.innerHTML = `Only <b>${available} kg</b> loose in stock — this sale needs <b>${need} kg</b> (short by <b>${short} kg</b>).`;
-    if (!_saleBagOpenPanel) toggleSaleBagPanel(true);
+    msg.innerHTML = `Only <b>${available}${unit}</b> in stock — this sale needs <b>${need}${unit}</b> (short by <b>${short}${unit}</b>).` +
+      (available > 0 ? `<br><span style="color:var(--text3)">Tip: sell the ${available} you have as one item, then add the rest as a pre-order item.</span>` : '');
+    if (isLoose && !_saleBagOpenPanel) toggleSaleBagPanel(true);
   } else {
     msg.style.color = 'var(--text3)';
     msg.innerHTML = `Loose stock: <b>${available} kg</b>` + (need > 0 ? ` · this sale uses ${need} kg` : '');
   }
-  await refreshSaleBagPanel();
+  if (isLoose) await refreshSaleBagPanel(); else { panel.style.display = 'none'; _saleBagOpenPanel = false; }
+}
+
+// One tap: the customer is paying but the goods aren't here yet.
+function makePreorder() {
+  const amount = parseFloat(document.getElementById('saleAmount').value) || 0;
+  document.getElementById('salePayStatus').value = 'deposit';
+  const paidEl = document.getElementById('salePaidAmount');
+  if (amount > 0 && !(parseFloat(paidEl.value) > 0)) paidEl.value = amount; // assume they paid in full; edit if less
+  onSaleStatusChange();
+  showToast('Set as pre-order — change "Amount Paid Now" if they paid less', 'success');
 }
 
 function toggleSaleBagPanel(force) {
@@ -3411,34 +3446,150 @@ async function openRevertModal(id) {
   }
 
   // Build numpad fresh
-  buildNumpad('rvtNumpad', 'rvt', 4, '__PIN__', async () => {
-    if (isBagOpen) {
-      // Restore 1 bag, remove loose kg
-      const bagInv = await dbGet('inventory', [record.product_name, record.quantity_type]);
-      if (bagInv) { bagInv.current_stock += 1; await dbPut('inventory', bagInv); }
-      const looseInv = await dbGet('inventory', [record.product_name, 'loose']);
-      if (looseInv) {
-        looseInv.current_stock = Math.max(0, (looseInv.current_stock || 0) - record.actual_weight);
-        await dbPut('inventory', looseInv);
-      }
-      await dbDelete('restock_history', record.id);
-      closeModal('revertModal');
-      showToast('Bag open undone ✓', 'success');
-    } else {
-      // Remove restocked quantity
-      const inv = await dbGet('inventory', [record.product_name, record.quantity_type]);
-      if (inv) {
-        inv.current_stock = Math.max(0, (inv.current_stock || 0) - record.quantity_value);
-        await dbPut('inventory', inv);
-      }
-      await dbDelete('restock_history', record.id);
-      closeModal('revertModal');
-      showToast('Restock undone ✓', 'success');
-    }
-    renderInventory();
-    renderDashboard();
-    renderReports();
-  }, false);
+  buildNumpad('rvtNumpad', 'rvt', 4, '__PIN__', async () => { await startUndo(record); }, false);
+}
+
+// ───────────────────────── Guided undo (restock / bag-open) ─────────────────────────
+// Undoing stock that has ALREADY been sold used to clamp the stock at 0, which
+// quietly created phantom stock (the sold kg "came back" inside the restored
+// bag). Now the numbers must line up: if part of it was sold, the sales that
+// used it are undone together with it — the owner picks which, nothing is silent.
+let _undoPlan = null, _undoSel = new Set();
+
+async function planUndo(record) {
+  const isBag = record.entry_type === 'bag_open';
+  const removeType = isBag ? 'loose' : record.quantity_type;
+  const removeQty = r2(isBag ? (record.actual_weight || 0) : (record.quantity_value || 0));
+  const inv = await dbGet('inventory', [record.product_name, removeType]);
+  const current = r2(inv ? inv.current_stock : 0);
+  const plan = { record, isBag, removeType, removeQty, current, shortfall: r2(removeQty - current),
+                 candidates: [], preselect: new Set(), coverable: true, laterBagOpens: [] };
+  if (plan.shortfall <= 0) return plan;
+
+  const closed = new Set((await dbGetAll('day_close')).map(d => d.date));
+  const sales = (await dbGetAll('sales'))
+    .filter(x => x.product_name === record.product_name && x.quantity_type === removeType
+              && x.payment_status !== 'deposit'            // pre-orders never took stock
+              && x.date >= record.date)                    // can't have used stock that arrived later
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);   // newest first
+  plan.candidates = sales.map(x => ({ sale: x, locked: closed.has(x.date) }));
+  let acc = 0;
+  for (const c of plan.candidates) {
+    if (acc >= plan.shortfall) break;
+    if (c.locked) continue;
+    plan.preselect.add(c.sale.id); acc += c.sale.quantity_value;
+  }
+  plan.coverable = r2(acc) >= plan.shortfall;
+  if (!isBag) {
+    plan.laterBagOpens = (await dbGetAll('restock_history')).filter(r => r.entry_type === 'bag_open'
+      && r.product_name === record.product_name && r.quantity_type === removeType && r.date >= record.date);
+  }
+  return plan;
+}
+
+async function executeUndo(plan, selectedIds) {
+  const rec = plan.record;
+  try {
+    const dc = await dbGetAll('day_close');
+    if (rec.date && dc.find(d => d.date === rec.date)) return { ok: false, error: '🔒 ' + fmtDate(rec.date) + ' is locked — cannot undo' };
+  } catch (e) {}
+  const chosen = plan.candidates.filter(c => selectedIds.has(c.sale.id));
+  if (chosen.some(c => c.locked)) return { ok: false, error: 'A selected sale is on a closed day and cannot be undone' };
+
+  const freed = r2(chosen.reduce((a, c) => a + c.sale.quantity_value, 0));
+  const inv = await dbGet('inventory', [rec.product_name, plan.removeType]);
+  const current = r2(inv ? inv.current_stock : 0);
+  const finalStock = r2(current + freed - plan.removeQty);
+  if (finalStock < 0) return { ok: false, error: 'Still short by ' + (-finalStock) + (plan.isBag ? ' kg' : '') + ' — select more of the sales that used this stock' };
+
+  // 1) take back the chosen sales (they return their stock)
+  for (const c of chosen) {
+    const sale = c.sale;
+    const invS = await dbGet('inventory', [sale.product_name, sale.quantity_type]);
+    if (invS) { invS.current_stock = r2((invS.current_stock || 0) + sale.quantity_value); await dbPut('inventory', invS); }
+    await dbDelete('sales', sale.id);
+    await logActivity('SALE UNDONE', sale.product_name + ' · ' + sale.quantity_value + ' ' + sale.quantity_type + ' · ' + fmt(sale.amount) + ' · ' + (sale.customer_name || 'Walk-in') + ' (undone with ' + (plan.isBag ? 'bag-open' : 'restock') + ' undo)');
+  }
+  // 2) the undo itself — stock can no longer go below zero here
+  if (plan.isBag) {
+    const bagInv = await dbGet('inventory', [rec.product_name, rec.quantity_type]);
+    if (bagInv) { bagInv.current_stock = r2((bagInv.current_stock || 0) + 1); await dbPut('inventory', bagInv); }
+    const loose = await dbGet('inventory', [rec.product_name, 'loose']);
+    if (loose) { loose.current_stock = r2((loose.current_stock || 0) - plan.removeQty); await dbPut('inventory', loose); }
+  } else {
+    const inv2 = await dbGet('inventory', [rec.product_name, rec.quantity_type]);
+    if (inv2) { inv2.current_stock = r2((inv2.current_stock || 0) - plan.removeQty); await dbPut('inventory', inv2); }
+  }
+  await dbDelete('restock_history', rec.id);
+  await logActivity(plan.isBag ? 'BAG OPEN UNDONE' : 'RESTOCK UNDONE', rec.product_name + ' · ' + (plan.isBag ? '1 × ' + rec.quantity_type + ' (' + plan.removeQty + 'kg loose)' : plan.removeQty + ' × ' + rec.quantity_type) + (chosen.length ? ' · ' + chosen.length + ' sale(s) undone' : ''));
+  triggerSync();
+  return { ok: true, removedSales: chosen.length };
+}
+
+function finishUndo(res, plan) {
+  closeModal('revertModal'); closeModal('undoPlanModal');
+  if (!res.ok) { showToast(res.error, 'error'); return; }
+  showToast((plan.isBag ? 'Bag open undone' : 'Restock undone') + (res.removedSales ? ' · ' + res.removedSales + ' sale(s) undone with it' : '') + ' ✓', 'success');
+  renderInventory(); renderDashboard(); renderReports();
+  if (currentPage === 'sales') renderSales();
+}
+
+async function startUndo(record) {
+  const plan = await planUndo(record);
+  if (plan.shortfall <= 0) { finishUndo(await executeUndo(plan, new Set()), plan); return; }
+  _undoPlan = plan; _undoSel = new Set(plan.preselect);
+  closeModal('revertModal');
+  renderUndoPlan();
+  document.getElementById('undoPlanModal').classList.add('open');
+}
+
+function toggleUndoSale(id, on) {
+  if (on) _undoSel.add(id); else _undoSel.delete(id);
+  renderUndoPlan();
+}
+
+function renderUndoPlan() {
+  const plan = _undoPlan, rec = plan.record;
+  const unit = plan.isBag ? ' kg' : ' × ' + plan.removeType;
+  const selQty = r2(plan.candidates.filter(c => _undoSel.has(c.sale.id)).reduce((a, c) => a + c.sale.quantity_value, 0));
+  const covered = selQty >= plan.shortfall;
+  document.getElementById('undoPlanTitle').textContent = plan.isBag ? 'Part of this bag is already sold' : 'Part of this restock is already sold';
+
+  const head = plan.isBag
+    ? `Undoing this bag-open takes <b>${plan.removeQty} kg</b> out of loose stock, but only <b>${plan.current} kg</b> is left — <b>${plan.shortfall} kg</b> of it has already been sold.`
+    : `Undoing this restock removes <b>${plan.removeQty}${unit}</b>, but only <b>${plan.current}</b> are in stock — <b>${plan.shortfall}</b> have already been sold or used.`;
+  let html = `<div style="font-size:12px;line-height:1.7;color:var(--text2)">${head}</div>
+    <div style="font-size:11px;line-height:1.7;color:var(--amber);margin:8px 0 10px">To keep stock and sales lined up, the sales that used it must be undone too. The cash/MoMo recorded on those sales goes with them.</div>`;
+
+  if (!plan.candidates.length || !plan.coverable) {
+    html += `<div style="padding:10px;border:1px solid var(--red);border-radius:6px;color:var(--red);font-size:11px;line-height:1.7;margin-bottom:10px">
+      The sales that can be undone don't add up to the ${plan.shortfall}${unit} needed${plan.candidates.some(c => c.locked) ? ' — some are on a closed day, which is locked' : ''}.
+      ${plan.laterBagOpens.length ? `<br>${plan.laterBagOpens.length} bag(s) were also opened from this stock afterwards (${plan.laterBagOpens.map(r => fmtDate(r.date)).join(', ')}) — undo those bag-opens first.` : ''}
+      So this can't be undone safely right now.</div>`;
+  }
+  html += plan.candidates.map(c => {
+    const x = c.sale, on = _undoSel.has(x.id);
+    return `<label style="display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--border);${c.locked ? 'opacity:.5' : 'cursor:pointer'}">
+      <input type="checkbox" ${on ? 'checked' : ''} ${c.locked ? 'disabled' : ''} onchange="toggleUndoSale(${x.id}, this.checked)" style="margin-top:3px"/>
+      <span style="flex:1;font-size:12px;color:var(--text)">${esc(x.customer_name || 'Walk-in')} · ${x.quantity_value}${unit}
+        <span style="display:block;font-size:10px;color:var(--text3);margin-top:2px">${fmtDate(x.date)} · ${fmt(x.amount)} · paid ${fmt(x.paid_amount || 0)}${c.locked ? ' · 🔒 closed day' : ''}</span></span>
+    </label>`;
+  }).join('');
+  html += `<div style="margin-top:10px;font-size:12px;font-weight:700;color:${covered ? 'var(--green)' : 'var(--amber)'}">Selected ${selQty}${unit} of the ${plan.shortfall}${unit} needed${covered ? ' ✓' : ''}</div>`;
+  document.getElementById('undoPlanBody').innerHTML = html;
+
+  const btn = document.getElementById('undoPlanConfirm');
+  const n = _undoSel.size;
+  btn.disabled = !covered;
+  btn.style.opacity = covered ? '1' : '.4';
+  btn.textContent = (plan.isBag ? 'Undo bag-open' : 'Undo restock') + ' + ' + n + ' sale' + (n === 1 ? '' : 's');
+}
+
+async function confirmUndoPlan() {
+  if (!_undoPlan) return;
+  const plan = _undoPlan;
+  finishUndo(await executeUndo(plan, new Set(_undoSel)), plan);
+  _undoPlan = null; _undoSel = new Set();
 }
 
 function revertBagOpen(id) { openRevertModal(id); }
@@ -3525,6 +3676,12 @@ async function renderSales(filter) {
     if (pickedProduct) sales = sales.filter(s => s.product_name === pickedProduct);
   }
 
+  // Size filter (All Types / Loose / 25kg / 50kg) — applied BEFORE the All tab groups
+  // by category; it used to run after that tab had already returned.
+  if (_salesQtyFilter && _salesQtyFilter !== 'all') {
+    sales = sales.filter(s => s.quantity_type === _salesQtyFilter);
+  }
+
   document.getElementById('salesCountLabel').textContent = sales.length + ' records';
 
   const el = document.getElementById('salesList');
@@ -3564,10 +3721,6 @@ async function renderSales(filter) {
     return;
   }
 
-  // Apply qty type filter
-  if (_salesQtyFilter && _salesQtyFilter !== 'all') {
-    sales = sales.filter(s => s.quantity_type === _salesQtyFilter);
-  }
   el.innerHTML = sales.map(s => _saleRow(s)).join('');
 }
 
@@ -3653,7 +3806,7 @@ async function openCustomerHistory(name) {
     const groupPaid = g.items.reduce((a,s)=>a+s.paid_amount,0);
     const groupBalance = g.items.reduce((a,s)=>a+s.balance,0);
     const statuses = new Set(g.items.map(s=>s.payment_status));
-    const statusLabel = statuses.size > 1 ? 'MIXED' : [...statuses][0].toUpperCase();
+    const statusLabel = statuses.has('deposit') ? 'TO DELIVER' : statuses.size > 1 ? 'MIXED' : [...statuses][0].toUpperCase();
     const statusColor = groupBalance > 0 ? 'badge-red' : 'badge-green';
     return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
@@ -3689,10 +3842,10 @@ function _saleRow(s) { return `<div class="data-row">
         </div>
         <div class="data-row-meta" style="margin-top:4px">
           <span class="badge ${s.payment_status === 'paid' ? 'badge-green' : s.payment_status === 'deposit' ? 'badge-amber' : s.payment_status === 'partial' ? 'badge-blue' : 'badge-red'}">
-            ${s.payment_status === 'partial' ? 'PARTIAL' : s.payment_status === 'deposit' ? 'DEPOSIT' : s.payment_status.toUpperCase()}
+            ${s.payment_status === 'partial' ? 'PARTIAL' : s.payment_status === 'deposit' ? (s.balance > 0 ? 'DEPOSIT' : 'PAID · PRE-ORDER') : s.payment_status.toUpperCase()}
           </span>
           ${(s.payment_status === 'partial' || s.payment_status === 'deposit') && s.balance > 0 ? `<span class="badge badge-red">Bal: ${fmt(s.balance)}</span>` : ''}
-          ${s.payment_status === 'deposit' ? '<span class="badge badge-amber" style="font-size:9px">GOODS IN STORE</span>' : ''}
+          ${s.payment_status === 'deposit' ? '<span class="badge badge-amber" style="font-size:9px">📦 TO DELIVER</span>' : ''}
           ${s.payments && s.payments.length > 1 ? '<span class="badge badge-blue" style="font-size:9px">SPLIT</span>' : ''}
           <span class="badge badge-gray">${saleMethodLabel(s)}</span>
           <span class="badge badge-blue">${esc(s.category)}</span>
@@ -3752,7 +3905,7 @@ async function submitSale() {
     const stockCheck = await dbGet('inventory', [pname, qtype]);
     const available = stockCheck ? (stockCheck.current_stock || 0) : 0;
     if (r2(available) < needed[k]) {
-      showToast('Not enough stock for ' + pname + ' — only ' + (available % 1 === 0 ? available : available.toFixed(1)) + ' ' + qtype + ' available', 'error');
+      showToast('Not enough stock for ' + pname + ' — only ' + (available % 1 === 0 ? available : available.toFixed(1)) + ' ' + qtype + ' available. If the customer is paying anyway, set this item to Pre-order.', 'error');
       return;
     }
   }
@@ -3794,7 +3947,8 @@ async function submitSale() {
     '💰 Total: <b>' + fmt(grand) + '</b>',
     '👤 Customer: ' + escHtml(customer_name),
     items.length === 1 ? '💳 Payment: ' + (items[0].payment_status === 'paid' ? '✅ Paid' : items[0].payment_status === 'partial' ? '🔶 Partial' : items[0].payment_status === 'deposit' ? '📥 Deposit' : '❌ Unpaid') + (items[0].paid_amount > 0 ? ' · ' + saleMethodLabel(items[0]) : '') : (allSameStatus ? '' : '💳 Mixed payment — see items above'),
-    totalPaid < grand ? '⚠ Balance: ' + fmt(grand - totalPaid) : '✓ Fully settled'
+    items.some(it => it.payment_status === 'deposit') ? '📦 Pre-order — goods still to deliver' : '',
+    totalPaid < grand ? '⚠ Balance: ' + fmt(grand - totalPaid) : (items.some(it => it.payment_status === 'deposit') ? '✓ Fully paid' : '✓ Fully settled')
   ].filter(Boolean)));
   closeModal('saleModal');
   showToast((items.length > 1 ? items.length + '-item sale' : 'Sale') + ' recorded ✓', 'success'); triggerSync();
@@ -3819,15 +3973,16 @@ function openPaymentModal(id, currentStatus, currentMethod) {
     document.getElementById('paymentSaleSummary').innerHTML =
       `<b>${esc(sale.product_name)}</b> · ${sale.quantity_value} × ${sale.quantity_type}<br>
        Total: <b>${fmt(sale.amount)}</b> · Paid: <b style="color:var(--green)">${fmt(alreadyPaid)}</b> · Balance: <b style="color:var(--red)">${fmt(balance)}</b>
-       ${isDeposit ? '<br><span style="color:var(--amber)">⚠ Goods still in store — not yet collected</span>' : ''}`;
+       ${isDeposit ? '<br><span style="color:var(--amber)">📦 Goods NOT delivered yet' + (balance <= 0 ? ' — fully paid, waiting on stock/collection' : '') + '</span>' : ''}`;
 
     // Pre-fill action based on current status
     const actionEl = document.getElementById('paymentAction');
     if (isDeposit) {
-      actionEl.innerHTML = `
-        <option value="collect">Collect Goods + Pay Balance</option>
-        <option value="full">Mark Fully Paid (no collection yet)</option>
-        <option value="partial">Add Partial Payment Only</option>`;
+      actionEl.innerHTML = balance > 0 ? `
+        <option value="partial">Add payment (goods still to deliver)</option>
+        <option value="full">Mark fully paid (goods still to deliver)</option>
+        <option value="collect">Deliver goods now + pay balance</option>` : `
+        <option value="collect">Deliver goods now (already fully paid)</option>`;
     } else {
       actionEl.innerHTML = `
         <option value="full">Mark Fully Paid</option>
@@ -3836,6 +3991,7 @@ function openPaymentModal(id, currentStatus, currentMethod) {
 
     // Pre-fill amount with balance
     document.getElementById('paymentAmountNow').value = balance > 0 ? balance : '';
+    if (balance <= 0) document.getElementById('paymentAmountNow').placeholder = 'Nothing owed — just deliver';
     updatePaymentHint();
   });
 
@@ -3881,7 +4037,10 @@ async function submitPayment() {
 
   // ── Validation: never let a payment exceed what is owed, never rewrite history ──
   if (amtNow < 0) { showToast('Amount can\'t be negative', 'error'); return; }
-  if (remaining <= 0 && action !== 'collect') { showToast('This sale is already fully paid', 'error'); return; }
+  if (action === 'collect' && !wasDeposit) { showToast('These goods were already delivered', 'error'); return; }
+  if (remaining <= 0 && action !== 'collect') {
+    showToast(wasDeposit ? 'Already fully paid — use Deliver goods when the stock arrives' : 'This sale is already fully paid', 'error'); return;
+  }
   if (amtNow > remaining) {
     showToast('That\'s more than the balance — the balance is ' + fmt(remaining), 'error'); return;
   }
@@ -3897,20 +4056,19 @@ async function submitPayment() {
 
   // Work out status + whether this payment releases stock (deposit goods are
   // only deducted once, at the moment the sale stops being a deposit).
+  // A pre-order/deposit means "goods not delivered yet". Payments — even the full
+  // amount — never change that. Only DELIVERING the goods does, and that is the
+  // one moment stock is deducted.
   let newStatus, deduct = false;
   if (action === 'collect') {
     newStatus = newBalance <= 0 ? 'paid' : 'partial';
     deduct = wasDeposit;
+  } else if (wasDeposit) {
+    newStatus = 'deposit';           // pay (part or all) but goods still to deliver
   } else if (action === 'full') {
     newStatus = 'paid';
-    deduct = wasDeposit;
-  } else { // partial
-    if (wasDeposit) {
-      if (newBalance <= 0) { newStatus = 'paid'; deduct = true; }
-      else newStatus = 'deposit'; // still a deposit: goods still in store, nothing to deduct yet
-    } else {
-      newStatus = newBalance <= 0 ? 'paid' : 'partial';
-    }
+  } else {                           // partial
+    newStatus = newBalance <= 0 ? 'paid' : 'partial';
   }
 
   let inv = null;
@@ -3938,10 +4096,10 @@ async function submitPayment() {
     '📦 ' + escHtml(sale.product_name) + ' · ' + sale.quantity_value + ' × ' + escHtml(sale.quantity_type),
     '💰 Paid now: <b>' + fmt(amtNow) + '</b> · ' + (method === 'mobile_money' ? 'MoMo' : 'Cash'),
     newBalance <= 0 ? '✅ Fully settled' : '⚠ Balance remaining: ' + fmt(newBalance),
-    deduct ? '📦 Goods released — stock deducted' : ''
+    deduct ? '📦 Goods delivered — stock deducted' : (wasDeposit ? '📦 Goods still to deliver' : '')
   ].filter(Boolean)));
   closeModal('paymentModal');
-  showToast(deduct ? 'Payment saved — stock deducted ✓' : 'Payment updated ✓', 'success');
+  showToast(deduct ? 'Goods delivered — stock deducted ✓' : 'Payment updated ✓', 'success');
   triggerSync();
   renderSales();
   renderDashboard();
@@ -3954,6 +4112,12 @@ async function submitPayment() {
 async function renderInventory() {
   const inventory = await dbGetAll('inventory');
   const restocks = await dbGetAll('restock_history');
+  // Goods already paid for (or reserved) but not yet delivered
+  const promisedMap = {};
+  (await dbGetAll('sales')).filter(x => x.payment_status === 'deposit').forEach(x => {
+    const k = x.product_name + '|' + x.quantity_type;
+    promisedMap[k] = r2((promisedMap[k] || 0) + (x.quantity_value || 0));
+  });
 
   // Grid
   const grid = document.getElementById('inventoryGrid');
@@ -3964,9 +4128,11 @@ async function renderInventory() {
       const item = inventory.find(i => i.product_name === p && i.quantity_type === t);
       const val = item ? item.current_stock : 0;
       const low = val < 10;
+      const promised = promisedMap[p + '|' + t] || 0;
       return `<div class="inv-stock ${low ? 'low' : 'ok'}">
         <div class="inv-stock-val">${val % 1 === 0 ? val : val.toFixed(1)}</div>
         <div class="inv-stock-label">${t}</div>
+        ${promised > 0 ? `<div style="font-size:9px;color:var(--amber);margin-top:2px">📌 ${promised} owed</div>` : ''}
       </div>`;
     }).join('');
     return `<div class="inv-card">
@@ -4250,6 +4416,7 @@ async function doDelete(id, type) {
   // Always refresh dashboard and reports in background after any change
   if (currentPage !== 'dashboard') renderDashboard();
   if (currentPage !== 'reports') renderReports();
+  triggerSync();
 }
 
 async function openDeleteModal(id, type) {
@@ -5922,6 +6089,17 @@ function saveLowStockThreshold() {
 
 
 <!-- Sync Modal -->
+<div class="modal-overlay" id="undoPlanModal" style="z-index:230">
+  <div class="modal">
+    <div class="modal-title"><span id="undoPlanTitle">Undo</span> <button class="modal-close" onclick="closeModal('undoPlanModal')">×</button></div>
+    <div id="undoPlanBody"></div>
+    <div class="form-actions" style="margin-top:14px">
+      <button class="btn btn-danger" id="undoPlanConfirm" style="flex:1;justify-content:center" onclick="confirmUndoPlan()">Undo</button>
+      <button class="btn btn-ghost" onclick="closeModal('undoPlanModal')">Keep everything</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="pasteModal" style="z-index:250">
   <div class="modal">
     <div class="modal-title"><span id="pasteModalTitle">Paste backup text</span> <button class="modal-close" onclick="closeModal('pasteModal')">×</button></div>
