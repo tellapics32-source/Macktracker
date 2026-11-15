@@ -1697,9 +1697,9 @@ if (window.Telegram && window.Telegram.WebApp) {
 }
 
 async function tgSend(text) {
-  if (!TG_CONFIG.TOKEN || !TG_CONFIG.CHAT_ID) return;
+  if (!TG_CONFIG.TOKEN || !TG_CONFIG.CHAT_ID) return null;
   try {
-    await fetch('https://api.telegram.org/bot' + TG_CONFIG.TOKEN + '/sendMessage', {
+    const res = await fetch('https://api.telegram.org/bot' + TG_CONFIG.TOKEN + '/sendMessage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1708,7 +1708,87 @@ async function tgSend(text) {
         parse_mode: 'HTML'
       })
     });
-  } catch(e) { console.warn('Telegram send failed:', e); }
+    const j = await res.json();
+    return j && j.ok && j.result ? j.result.message_id : null;   // kept so the message can be removed later
+  } catch(e) { console.warn('Telegram send failed:', e); return null; }
+}
+
+// ── Keeping Telegram in step with deleted sales ──────────────────────────
+// Every sale / payment notification is remembered (message id + which sale(s) it
+// is about). When a sale is deleted its message is deleted from the chat too.
+// Telegram only lets a bot delete messages younger than 48 hours; older ones are
+// edited to show "DELETED IN APP" with the text struck through instead.
+// If the phone is offline the clean-up waits in a queue and runs when it reconnects.
+const TG_MSG_KEY = 'macktrack_tg_msgs', TG_PENDING_KEY = 'macktrack_tg_pending';
+function _lsJSON(key) { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch (e) { return []; } }
+function _lsSave(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) {} }
+function tgTrack(entry) {
+  const cutoff = Date.now() - 90 * 86400000;
+  const list = _lsJSON(TG_MSG_KEY).filter(e => e.ts > cutoff);
+  list.push(entry);
+  _lsSave(TG_MSG_KEY, list.slice(-400));
+}
+async function tgSendTracked(text, saleIds, kind) {
+  const mid = await tgSend(text);
+  if (mid) tgTrack({ mid, kind, ids: (saleIds || []).filter(x => x != null), text, ts: Date.now() });
+  return mid;
+}
+function tgStruck(text) {
+  return '🗑 <b>DELETED IN APP</b>\n<s>' + String(text).replace(/<[^>]+>/g, '') + '</s>';
+}
+// Called whenever a sale is deleted/undone
+function tgRetractForSale(sale) {
+  if (!sale || sale.id == null || !TG_CONFIG.TOKEN) return;
+  const list = _lsJSON(TG_MSG_KEY), pending = _lsJSON(TG_PENDING_KEY);
+  const keep = [];
+  for (const e of list) {
+    if (!(e.ids || []).includes(sale.id)) { keep.push(e); continue; }
+    e.ids = e.ids.filter(i => i !== sale.id);
+    if (e.kind === 'sale' && e.ids.length > 0) {
+      // other lines of the same multi-item sale still stand: just mark this line as removed
+      e.text = e.text + '\n🗑 <s>' + escHtml(sale.product_name) + ' · ' + sale.quantity_value + ' × ' + escHtml(sale.quantity_type) + ' (' + fmt(sale.amount) + ')</s> — removed';
+      pending.push({ op: 'edit', mid: e.mid, text: e.text });
+      keep.push(e);
+    } else {
+      pending.push({ op: 'delete', mid: e.mid, text: e.text });   // whole message goes
+    }
+  }
+  _lsSave(TG_MSG_KEY, keep); _lsSave(TG_PENDING_KEY, pending);
+  tgProcessPending();
+}
+let _tgPendingBusy = false;
+async function tgProcessPending() {
+  if (_tgPendingBusy || !TG_CONFIG.TOKEN || !TG_CONFIG.CHAT_ID) return;
+  _tgPendingBusy = true;
+  try {
+    let queue = _lsJSON(TG_PENDING_KEY);
+    const remaining = [];
+    const call = async (method, body) => {
+      const r = await fetch('https://api.telegram.org/bot' + TG_CONFIG.TOKEN + '/' + method, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ chat_id: TG_CONFIG.CHAT_ID }, body))
+      });
+      return await r.json();
+    };
+    for (const job of queue) {
+      try {
+        if (job.op === 'delete') {
+          const r = await call('deleteMessage', { message_id: job.mid });
+          if (r.ok) continue;
+          const d = String(r.description || '').toLowerCase();
+          if (d.includes('not found')) continue;                               // already gone
+          // too old to delete (48 h limit) → mark it struck-through instead
+          const e = await call('editMessageText', { message_id: job.mid, text: tgStruck(job.text), parse_mode: 'HTML' });
+          if (e.ok || String(e.description || '').toLowerCase().match(/not modified|not found/)) continue;
+          console.warn('Telegram clean-up gave up:', r.description, e.description);
+        } else {
+          const e = await call('editMessageText', { message_id: job.mid, text: job.text, parse_mode: 'HTML' });
+          if (e.ok || String(e.description || '').toLowerCase().match(/not modified|not found/)) continue;
+          console.warn('Telegram edit gave up:', e.description);
+        }
+      } catch (err) { remaining.push(job); }   // offline → try again later
+    }
+    _lsSave(TG_PENDING_KEY, remaining);
+  } finally { _tgPendingBusy = false; }
 }
 
 function tgFmt(label, lines) {
@@ -2235,6 +2315,7 @@ function setNetState(state) {
   if (was === 'offline' && state === 'online') {
     showToast('Back online — backing up your latest data…', 'success');
     triggerSync(); // push everything recorded while offline
+    tgProcessPending(); // and finish any Telegram clean-up that was waiting
   } else if (was === 'online' && state === 'offline') {
     showToast('You\'re offline — sales are still saved on this phone', '');
   }
@@ -2330,9 +2411,18 @@ function dbPut(store, data) {
     if (!db.objectStoreNames.contains(store)) { resolve(null); return; }
     if (store === 'inventory' && typeof data.current_stock === 'number') data.current_stock = r2(data.current_stock);
     const tx = db.transaction(store, 'readwrite');
-    const req = tx.objectStore(store).put(data);
-    req.onsuccess = () => { resolve(req.result); if (store === 'inventory') checkLowStockAlert(data); };
-    req.onerror = () => reject(req.error);
+    const os = tx.objectStore(store);
+    let prev = null;
+    const doPut = () => {
+      const req = os.put(data);
+      req.onsuccess = () => { resolve(req.result); if (store === 'inventory') checkLowStockAlert(data, prev); };
+      req.onerror = () => reject(req.error);
+    };
+    if (store === 'inventory') {
+      const g = os.get([data.product_name, data.quantity_type]);
+      g.onsuccess = () => { prev = g.result ? { current_stock: g.result.current_stock } : null; doPut(); };
+      g.onerror = () => doPut();
+    } else doPut();
   });
 }
 
@@ -2357,20 +2447,30 @@ function jsArg(s) { return esc(JSON.stringify(String(s == null ? '' : s))); }
 function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
 function escHtml(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
-function checkLowStockAlert(item) {
-  if (!item || !item.product_name) return;
-  const key = 'macktrack_low_stock_alerted:' + item.product_name + '|' + item.quantity_type;
-  const stock = item.current_stock || 0;
-  const threshold = lowStockThreshold();
-  if (stock > threshold) {
-    localStorage.removeItem(key); // back above the line — re-arm for next time
+// Alerts only when an item that really HAD stock drops past the limit.
+// A row that is brand new (setup, adding a product, restore) or was already at
+// 0 never alerts — that is what used to send "OUT OF STOCK" for every item.
+let _stockAlertsMuted = false;   // switched on during deliberate bulk changes (system reset)
+function checkLowStockAlert(item, prev) {
+  if (_stockAlertsMuted || !item || !item.product_name || !prev) return;
+  const before = prev.current_stock || 0;
+  const after  = item.current_stock || 0;
+  const thr    = lowStockThreshold();
+  const base   = 'macktrack_low_stock_alerted:' + item.product_name + '|' + item.quantity_type;
+  const lowKey = base, outKey = base + ':out';
+  const num = after % 1 === 0 ? after : after.toFixed(1);
+  const name = '<b>' + escHtml(item.product_name) + '</b> (' + escHtml(item.quantity_type) + ')';
+
+  if (after > thr) { localStorage.removeItem(lowKey); localStorage.removeItem(outKey); return; }  // healthy again — re-arm
+
+  if (after <= 0 && before > 0) {                 // genuinely ran out
+    if (!localStorage.getItem(outKey)) { localStorage.setItem(outKey, '1'); localStorage.setItem(lowKey, '1'); tgSend('🔴 OUT OF STOCK\n' + name); }
     return;
   }
-  if (localStorage.getItem(key)) return; // already warned about this dip, stay quiet
-  localStorage.setItem(key, '1');
-  const label = stock <= 0 ? '🔴 OUT OF STOCK' : '⚠️ LOW STOCK';
-  tgSend(label + '\n<b>' + escHtml(item.product_name) + '</b> (' + escHtml(item.quantity_type) + ')\nRemaining: ' +
-    (stock % 1 === 0 ? stock : stock.toFixed(1)));
+  if (after > 0 && before > thr && !localStorage.getItem(lowKey)) {   // just crossed the line
+    localStorage.setItem(lowKey, '1');
+    tgSend('⚠️ LOW STOCK\n' + name + '\nRemaining: ' + num);
+  }
 }
 
 function dbDelete(store, key) {
@@ -2643,7 +2743,7 @@ async function openModal(id) {
             await new Promise(r => { const req = db.transaction(s, 'readwrite').objectStore(s).clear(); req.onsuccess = r; });
           }
           const inv = await dbGetAll('inventory');
-          for (const item of inv) { item.current_stock = 0; await dbPut('inventory', item); }
+          _stockAlertsMuted = true; try { for (const item of inv) { item.current_stock = 0; await dbPut('inventory', item); } } finally { _stockAlertsMuted = false; }
           closeModal('resetModal');
           showToast('System reset complete', 'success');
           renderDashboard();
@@ -2661,7 +2761,7 @@ async function openModal(id) {
         await new Promise(r => { const req = db.transaction(s, 'readwrite').objectStore(s).clear(); req.onsuccess = r; });
       }
       const inv = await dbGetAll('inventory');
-      for (const item of inv) { item.current_stock = 0; await dbPut('inventory', item); }
+      _stockAlertsMuted = true; try { for (const item of inv) { item.current_stock = 0; await dbPut('inventory', item); } } finally { _stockAlertsMuted = false; }
       closeModal('resetModal');
       showToast('System reset complete', 'success');
       renderDashboard();
@@ -3508,6 +3608,7 @@ async function executeUndo(plan, selectedIds) {
     const invS = await dbGet('inventory', [sale.product_name, sale.quantity_type]);
     if (invS) { invS.current_stock = r2((invS.current_stock || 0) + sale.quantity_value); await dbPut('inventory', invS); }
     await dbDelete('sales', sale.id);
+    tgRetractForSale(sale);
     await logActivity('SALE UNDONE', sale.product_name + ' · ' + sale.quantity_value + ' ' + sale.quantity_type + ' · ' + fmt(sale.amount) + ' · ' + (sale.customer_name || 'Walk-in') + ' (undone with ' + (plan.isBag ? 'bag-open' : 'restock') + ' undo)');
   }
   // 2) the undo itself — stock can no longer go below zero here
@@ -3914,6 +4015,7 @@ async function submitSale() {
   const totalPaid = items.reduce((a,x)=>a+x.paid_amount, 0);
   const txn_id = items.length > 1 ? (Date.now() + '-' + Math.random().toString(36).slice(2,7)) : undefined;
   const _ts = new Date().toISOString();
+  const savedIds = [];
 
   for (const row of items) {
     const record = {
@@ -3923,7 +4025,7 @@ async function submitSale() {
       paid_amount: row.paid_amount, balance: row.balance, payments: row.payments, ts: _ts
     };
     if (txn_id) record.txn_id = txn_id;
-    await dbAdd('sales', record);
+    savedIds.push(await dbAdd('sales', record));
 
     if (row.payment_status !== 'deposit') {
       const _inv = await dbGet('inventory', [row.product_name, row.quantity_type]);
@@ -3940,7 +4042,7 @@ async function submitSale() {
   const itemSummary = items.map(it => it.product_name + ' ' + it.quantity_value + it.quantity_type).join(', ');
   await logActivity('SALE', itemSummary + ' · ' + fmt(grand));
   const allSameStatus = items.every(it => it.payment_status === items[0].payment_status);
-  tgSend(tgFmt('SALE', [
+  tgSendTracked(tgFmt('SALE', [
     items.length > 1
       ? items.map(it => '📦 <b>' + escHtml(it.product_name) + '</b> — ' + it.quantity_value + ' × ' + escHtml(it.quantity_type) + ' (' + fmt(it.amount) + ') · ' + (it.payment_status === 'paid' ? '✅' : it.payment_status === 'unpaid' ? '❌' : '🔶') + ' ' + saleMethodLabel(it)).join('\n')
       : '📦 <b>' + escHtml(items[0].product_name) + '</b>\n🔢 Qty: ' + items[0].quantity_value + ' × ' + escHtml(items[0].quantity_type),
@@ -3949,7 +4051,7 @@ async function submitSale() {
     items.length === 1 ? '💳 Payment: ' + (items[0].payment_status === 'paid' ? '✅ Paid' : items[0].payment_status === 'partial' ? '🔶 Partial' : items[0].payment_status === 'deposit' ? '📥 Deposit' : '❌ Unpaid') + (items[0].paid_amount > 0 ? ' · ' + saleMethodLabel(items[0]) : '') : (allSameStatus ? '' : '💳 Mixed payment — see items above'),
     items.some(it => it.payment_status === 'deposit') ? '📦 Pre-order — goods still to deliver' : '',
     totalPaid < grand ? '⚠ Balance: ' + fmt(grand - totalPaid) : (items.some(it => it.payment_status === 'deposit') ? '✓ Fully paid' : '✓ Fully settled')
-  ].filter(Boolean)));
+  ].filter(Boolean)), savedIds, 'sale');
   closeModal('saleModal');
   showToast((items.length > 1 ? items.length + '-item sale' : 'Sale') + ' recorded ✓', 'success'); triggerSync();
   if (currentPage === 'sales') renderSales();
@@ -4091,13 +4193,13 @@ async function submitPayment() {
 
   await dbPut('sales', sale);
   await logActivity('PAYMENT UPDATED', sale.product_name + ' · paid ' + fmt(amtNow) + ' · balance ' + fmt(Math.max(0,newBalance)));
-  tgSend(tgFmt('PAYMENT', [
+  tgSendTracked(tgFmt('PAYMENT', [
     '👤 <b>' + escHtml(sale.customer_name || 'Walk-in') + '</b>',
     '📦 ' + escHtml(sale.product_name) + ' · ' + sale.quantity_value + ' × ' + escHtml(sale.quantity_type),
     '💰 Paid now: <b>' + fmt(amtNow) + '</b> · ' + (method === 'mobile_money' ? 'MoMo' : 'Cash'),
     newBalance <= 0 ? '✅ Fully settled' : '⚠ Balance remaining: ' + fmt(newBalance),
     deduct ? '📦 Goods delivered — stock deducted' : (wasDeposit ? '📦 Goods still to deliver' : '')
-  ].filter(Boolean)));
+  ].filter(Boolean)), [sale.id], 'payment');
   closeModal('paymentModal');
   showToast(deduct ? 'Goods delivered — stock deducted ✓' : 'Payment updated ✓', 'success');
   triggerSync();
@@ -4396,6 +4498,7 @@ async function doDelete(id, type) {
         }
       }
       await dbDelete(type, id);
+      tgRetractForSale(sale);          // remove its notification(s) from Telegram too
       closeModal('deleteModal');
       await logActivity('SALE DELETED', sale.product_name + ' · ' + sale.quantity_value + ' ' + sale.quantity_type + ' · ' + fmt(sale.amount));
       showToast(sale.quantity_value + ' ' + sale.quantity_type + ' of ' + sale.product_name + ' returned to stock', 'success');
@@ -4827,7 +4930,7 @@ async function init() {
       await new Promise(r => { const req = db.transaction(s, 'readwrite').objectStore(s).clear(); req.onsuccess = r; });
     }
     const inv = await dbGetAll('inventory');
-    for (const item of inv) { item.current_stock = 0; await dbPut('inventory', item); }
+    _stockAlertsMuted = true; try { for (const item of inv) { item.current_stock = 0; await dbPut('inventory', item); } } finally { _stockAlertsMuted = false; }
     closeModal('resetModal');
     showToast('System reset complete', 'success');
     renderDashboard();
@@ -4838,6 +4941,7 @@ async function init() {
 
 init();
 startNetMonitor();
+setTimeout(() => { try { tgProcessPending(); } catch (e) {} }, 5000);
 try {
   const _jr = sessionStorage.getItem('macktrack_just_restored');
   if (_jr) { sessionStorage.removeItem('macktrack_just_restored'); setTimeout(() => showToast(_jr, 'success'), 700); }
