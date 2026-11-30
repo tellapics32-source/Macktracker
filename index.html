@@ -6,6 +6,7 @@
   <title>MackTrack</title>
   <meta name="description" content="Offline-first sales & inventory tracker"/>
   <meta name="theme-color" content="#0f0f0f"/>
+  <script id="earlyTheme">try{var _t=localStorage.getItem('macktrack_theme');if(_t==='light')document.documentElement.classList.add('light');else if(_t==='oled')document.documentElement.classList.add('oled');}catch(e){}</script>
   <link rel="manifest" href="manifest.json"/>
   <meta name="apple-mobile-web-app-capable" content="yes"/>
   <meta name="apple-mobile-web-app-status-bar-style" content="black"/>
@@ -40,6 +41,14 @@
       --font-display:'DM Sans','Segoe UI',Arial,sans-serif;
       --font-mono:'Roboto Mono','Courier New',monospace;
     }
+    /* Deep black for OLED screens: true #000 so the pixels switch off; cards sit a hair above it */
+    :root.oled{
+      --bg:#000000;
+      --bg2:#080808;
+      --bg3:#111111;
+      --border:#1c1c1c;
+      --border2:#262626;
+    }
     :root.light{
       --bg:#f4f4f0;
       --bg2:#ffffff;
@@ -64,9 +73,9 @@
     .theme-toggle{
       background:var(--bg3);border:1.5px solid var(--amber-dim);
       color:var(--amber);border-radius:99px;
-      padding:5px 12px;font-size:16px;cursor:pointer;
+      padding:5px 9px;font-size:14px;cursor:pointer;
       transition:all .2s;line-height:1;
-      display:flex;align-items:center;gap:5px;
+      display:flex;align-items:center;gap:5px;white-space:nowrap;flex:0 0 auto;
     }
     .theme-toggle:hover{border-color:var(--amber);color:var(--amber)}
     html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:13px;-webkit-font-smoothing:antialiased;overscroll-behavior:none}
@@ -77,6 +86,8 @@
     .topbar-brand{font-family:var(--font-display);font-size:20px;font-weight:900;letter-spacing:-0.3px;color:var(--amber)}
     .topbar-brand span{color:var(--text3)}
     .topbar-right{display:flex;align-items:center;gap:8px}
+    .topbar-right{gap:6px}
+    .topbar-right > *{white-space:nowrap;flex:0 0 auto}
     .offline-pill{display:flex;align-items:center;gap:5px;font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:var(--green);border:1px solid rgba(34,197,94,0.3);padding:3px 8px;border-radius:99px}
     .offline-pill .dot{width:5px;height:5px;border-radius:50%;background:var(--green);animation:blink 2s infinite}
     @keyframes blink{0%,100%{opacity:1}50%{opacity:0.2}}
@@ -164,6 +175,12 @@
     .pm-toggle{display:flex;gap:6px}
     .pm-btn{flex:1;padding:11px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);font-family:var(--font-mono);font-size:11px;letter-spacing:1px;cursor:pointer;transition:all .15s}
     .pm-btn.active{border-color:var(--amber);color:var(--amber);background:var(--amber-glow);font-weight:700}
+    .chip-row{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+    .chip-row::-webkit-scrollbar{display:none}
+    .chip{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:99px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);font-family:var(--font-mono);font-size:11px;cursor:pointer;white-space:nowrap}
+    .chip b{color:var(--text);font-weight:700}
+    .chip.active{border-color:var(--amber);color:var(--amber);background:var(--amber-glow)}
+    .chip.active b{color:var(--amber)}
     .badge-green{background:var(--green-dim);color:var(--green);border:1px solid rgba(34,197,94,0.2)}
     .badge-red{background:var(--red-dim);color:var(--red);border:1px solid rgba(239,68,68,0.2)}
     .badge-amber{background:var(--amber-glow);color:var(--amber);border:1px solid rgba(245,158,11,0.2)}
@@ -185,6 +202,31 @@
     .modal-close{background:none;border:none;color:var(--text2);font-size:22px;cursor:pointer;line-height:1;padding:2px 6px}
 
     /* Chart */
+    /* Sales-per-day chart */
+    .rc-wrap{display:flex;gap:6px;align-items:flex-start}
+    .rc-axis{position:relative;height:140px;width:34px;flex:0 0 34px}
+    .rc-axis span{position:absolute;right:0;font-size:9px;color:var(--text3);transform:translateY(50%);white-space:nowrap}
+    .rc-scroll{flex:1;min-width:0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+    .rc-scroll::-webkit-scrollbar{display:none}
+    .rc-inner{position:relative;display:flex;gap:3px}
+    .rc-grid{position:absolute;left:0;right:0;top:0;height:140px;pointer-events:none}
+    .rc-grid i{position:absolute;left:0;right:0;border-top:1px dashed var(--border)}
+    .rc-grid i.base{border-top:1px solid var(--border2)}
+    .rc-col{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:4px;padding-bottom:3px}
+    .rc-col.sel{background:var(--amber-glow)}
+    .rc-area{height:140px;width:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative}
+    .rc-val{font-size:8px;letter-spacing:-.3px;line-height:12px;height:12px;color:var(--text2);white-space:nowrap;margin-bottom:2px}
+    .rc-bar{width:70%;max-width:26px;border-radius:3px 3px 0 0;transition:height .3s}
+    .rc-zero{width:70%;max-width:26px;height:2px;background:var(--border2);border-radius:1px}
+    .rc-dow{font-size:9px;color:var(--text3);margin-top:4px;line-height:1}
+    .rc-dom{font-size:10px;color:var(--text2);line-height:1.4;font-weight:600}
+    .rc-mon{font-size:8px;color:var(--text3);letter-spacing:.5px;text-transform:uppercase;line-height:1}
+    .rc-col.today .rc-dow,.rc-col.today .rc-dom{color:var(--amber)}
+    .rc-col.wknd .rc-dow,.rc-col.wknd .rc-dom{opacity:.65}
+    .rc-stat{flex:1;background:var(--bg3);border-radius:6px;padding:8px 6px;text-align:center;min-width:0}
+    .rc-stat .k{font-size:8px;letter-spacing:1.2px;text-transform:uppercase;color:var(--text3)}
+    .rc-stat .v{font-family:var(--font-display);font-size:14px;font-weight:700;color:var(--text);margin-top:2px;white-space:nowrap}
+    .rc-stat .s{font-size:9px;color:var(--text3);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .chart-wrap{overflow-x:auto;padding-bottom:4px}
     .bar-chart{display:flex;align-items:flex-end;gap:4px;height:80px;min-width:100%}
     .bar-col{display:flex;flex-direction:column;align-items:center;gap:3px;flex:1;min-width:28px}
@@ -412,7 +454,7 @@
       <div class="topbar-brand">Mack<span>Track</span></div>
     </div>
     <div class="topbar-right">
-      <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="Toggle light/dark mode">🌙 Dark</button>
+      <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="Switch look: Dark → OLED black → Light" aria-label="Switch theme">🌙</button>
       <div class="offline-pill is-checking" id="netPill" title="Checking connection…"><span class="dot"></span><span id="netPillText">Checking…</span></div>
       <button id="syncPill" onclick="openSyncModal()" style="background:none;border:1px solid var(--border);color:var(--text3);font-family:var(--font-mono);font-size:10px;letter-spacing:1px;padding:3px 8px;border-radius:99px;cursor:pointer">☁ Sync</button>
       <button class="install-btn" id="installBtn">⬇ Install</button>
@@ -496,14 +538,25 @@
       </div>
 
       <div class="card" style="margin-bottom:10px">
-        <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--text2);margin-bottom:10px">Daily Revenue (Last 14 Days)</div>
-        <div class="chart-wrap">
-          <div class="bar-chart" id="revenueChart"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+          <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--text2)">Sales per day</div>
+          <div class="chip-row" id="revPeriodChips" style="padding:0"></div>
         </div>
+        <div class="chip-row" id="revMetricChips" style="padding:0 0 8px"></div>
+        <div id="revSummary" style="display:flex;gap:6px;margin-bottom:12px"></div>
+        <div class="rc-wrap">
+          <div class="rc-axis" id="revAxis"></div>
+          <div class="rc-scroll" id="revScroll"><div class="rc-inner" id="revenueChart"></div></div>
+        </div>
+        <div id="revDetail" style="margin-top:10px"></div>
+        <div id="revHint" style="font-size:9px;color:var(--text3);margin-top:8px;line-height:1.6"></div>
       </div>
 
       <div class="card">
-        <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--text2);margin-bottom:10px">Top Products by Revenue</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+          <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--text2);white-space:nowrap" id="prodTitle">Top products</div>
+          <div class="chip-row" id="prodScopeChips" style="padding:0"></div>
+        </div>
         <div class="product-bar-wrap" id="productBars"></div>
       </div>
     </div>
@@ -594,6 +647,7 @@
           <div class="stat-value blue" id="expMonth">UGX 0</div>
         </div>
       </div>
+      <div id="expControls"></div>
       <div class="data-list" id="expensesList"></div>
     </div>
 
@@ -1882,6 +1936,7 @@ async function tgAnswer(text, data) {
   return out;
 }
 
+const _tgFailCount = {};   // update_id → failed attempts (so one bad message can never block the bot)
 async function tgPollOnce() {
   const offset = parseInt(localStorage.getItem(TG_UPDATE_OFFSET_KEY) || '0', 10);
   const res = await fetch('https://api.telegram.org/bot' + TG_CONFIG.TOKEN + '/getUpdates?timeout=25&offset=' + offset);
@@ -1889,17 +1944,24 @@ async function tgPollOnce() {
   if (!result.ok) throw new Error(result.description || 'getUpdates failed');
 
   for (const update of result.result) {
-    localStorage.setItem(TG_UPDATE_OFFSET_KEY, String(update.update_id + 1));
     const msg = update.message;
-    if (!msg || !msg.text) continue;
-    if (String(msg.chat.id) !== String(TG_CONFIG.CHAT_ID)) continue; // only answer the owner
-    try {
-      const data = await exportAllData(); // always fresh, straight off this device
-      const reply = await tgAnswer(msg.text, data);
-      await tgSend(reply);
-    } catch (e) {
-      console.warn('Failed to answer Telegram message:', e);
+    const mine = msg && msg.text && String(msg.chat.id) === String(TG_CONFIG.CHAT_ID); // only answer the owner
+    if (mine) {
+      // Messages that arrived while the app was closed are delivered the instant it opens —
+      // before the database is ready. Wait for it, and only mark the message as read once it
+      // has really been answered (otherwise the question would be lost).
+      for (let i = 0; i < 100 && !db; i++) await new Promise(r => setTimeout(r, 100));
+      try {
+        const data = await exportAllData(); // always fresh, straight off this device
+        const reply = await tgAnswer(msg.text, data);
+        await tgSend(reply);
+      } catch (e) {
+        console.warn('Failed to answer Telegram message:', e);
+        _tgFailCount[update.update_id] = (_tgFailCount[update.update_id] || 0) + 1;
+        if (_tgFailCount[update.update_id] < 3) throw e;   // not read yet → retried on the next poll
+      }
     }
+    localStorage.setItem(TG_UPDATE_OFFSET_KEY, String(update.update_id + 1));
   }
 }
 
@@ -2646,6 +2708,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const tab = btn.dataset.tab;
     const parent = btn.closest('.tabs');
+    if (!tab || !parent) return;   // the size-filter buttons look like tabs but handle their own clicks
     parent.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     if (tab.startsWith('sales-')) {
@@ -2820,6 +2883,7 @@ function updatePinStatus() {
 
 function buildNumpad(containerId, dotsPrefix, maxLen, correctCode, onSuccess, showClear = true) {
   const container = document.getElementById(containerId);
+  if (!container) return;   // never let a missing keypad stop a whole screen from drawing
   container.innerHTML = '';
   let entered = '';
 
@@ -2860,7 +2924,8 @@ function buildNumpad(containerId, dotsPrefix, maxLen, correctCode, onSuccess, sh
 }
 
 function resetPasskey(prefix, len, code, cb, showClear) {
-  buildNumpad(prefix + 'Numpad', prefix, len, code, cb, showClear);
+  // the System Reset keypad's element is called resetNumpad (not resNumpad)
+  buildNumpad(prefix === 'res' ? 'resetNumpad' : prefix + 'Numpad', prefix, len, code, cb, showClear);
   for (let i = 0; i < len; i++) {
     const d = document.getElementById(prefix + 'D' + i);
     if (d) d.classList.remove('filled');
@@ -2928,46 +2993,166 @@ async function renderDashboard() {
   document.getElementById('statMomo').textContent = fmtShort(paidMomo - momoExp);
   document.getElementById('statExpenses').textContent = fmtShort(totalExp);
 
-  // Bar chart - last 14 days
-  const last14 = [];
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(); d.setDate(d.getDate() - i);
-    last14.push(localISODate(d));
+  // Sales-per-day chart + top products (drawn by renderDashChart, which also handles taps)
+  _revSales = sales;
+  renderDashChart();
+}
+
+
+// ═══════════════════════════════════════════════
+// DASHBOARD CHART — sales per day
+// ═══════════════════════════════════════════════
+let _revSales = [], _revDays = 14, _revMetric = 'sold', _revSel = null, _prodAll = false;
+try { _revDays = parseInt(localStorage.getItem('macktrack_rev_days')) || 14; _revMetric = localStorage.getItem('macktrack_rev_metric') || 'sold'; } catch (e) {}
+if (![7, 14, 30].includes(_revDays)) _revDays = 14;
+if (!['sold', 'money'].includes(_revMetric)) _revMetric = 'sold';
+
+// Compact money for tight spaces: 950 · 12k · 1.2M (the plain fmtShort prints every digit)
+function fmtK(n) {
+  n = Math.round(n || 0);
+  const a = Math.abs(n);
+  if (a >= 999500) return (Math.round(n / 1e5) / 10) + 'M';
+  if (a >= 1e3) return (a >= 1e5 ? Math.round(n / 1e3) : Math.round(n / 100) / 10) + 'k';
+  return String(n);
+}
+// Round the top of the scale up to a tidy number so gridlines read 0 · 500k · 1M
+function niceMax(v) {
+  if (!(v > 0)) return 1000;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+function setRevDays(n)   { _revDays = n;   try { localStorage.setItem('macktrack_rev_days', n); } catch (e) {} _revSel = null; renderDashChart(); }
+function setRevMetric(m) { _revMetric = m; try { localStorage.setItem('macktrack_rev_metric', m); } catch (e) {} renderDashChart(); }
+function setProdScope(all) { _prodAll = all; renderDashChart(); }
+function selectRevDay(d) { _revSel = d; renderDashChart(); }
+
+// One pass: per day → sold, number of sales, cash in, MoMo in (money counted on the day it arrived)
+function buildDayBuckets(sales) {
+  const b = {};
+  const get = d => b[d] || (b[d] = { sold: 0, count: 0, cash: 0, momo: 0 });
+  sales.forEach(s => {
+    const x = get(s.date);
+    x.sold += s.amount || 0; x.count++;
+    if (s.payments && s.payments.length) {
+      s.payments.forEach(p => {
+        const y = get(p.date || s.date);
+        if (p.method === 'cash') y.cash += p.amount; else if (p.method === 'mobile_money') y.momo += p.amount;
+      });
+    } else { x.cash += getSaleCashReceived(s); x.momo += getSaleMomoReceived(s); }
+  });
+  return b;
+}
+function lastDates(n, skip) {
+  const out = [];
+  for (let i = n - 1 + skip; i >= skip; i--) { const d = new Date(); d.setDate(d.getDate() - i); out.push(localISODate(d)); }
+  return out;
+}
+function niceDay(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function renderDashChart() {
+  const N = _revDays, metric = _revMetric, todayStr = today();
+  const B = buildDayBuckets(_revSales);
+  const val = d => { const x = B[d]; return x ? (metric === 'sold' ? x.sold : x.cash + x.momo) : 0; };
+  const dates = lastDates(N, 0), prevDates = lastDates(N, N);
+  const vals = dates.map(val);
+  const total = vals.reduce((a, v) => a + v, 0);
+  const prevTotal = prevDates.reduce((a, d) => a + val(d), 0);
+  const maxV = Math.max(...vals, 0);
+  const bestI = maxV > 0 ? vals.indexOf(maxV) : -1;
+  if (!_revSel || !dates.includes(_revSel)) _revSel = todayStr;
+  const accent = metric === 'sold' ? 'var(--amber)' : 'var(--green)';
+
+  const chip = (on, click, label) => `<button class="chip ${on ? 'active' : ''}" onclick="${click}">${label}</button>`;
+  document.getElementById('revPeriodChips').innerHTML = [7, 14, 30].map(n => chip(N === n, `setRevDays(${n})`, n + ' days')).join('');
+  document.getElementById('revMetricChips').innerHTML =
+    chip(metric === 'sold', "setRevMetric('sold')", '🧾 Sold') + chip(metric === 'money', "setRevMetric('money')", '💵 Money in');
+
+  let delta = '';
+  if (prevTotal > 0) {
+    const pct = Math.round((total - prevTotal) / prevTotal * 100);
+    delta = `<span style="color:${pct >= 0 ? 'var(--green)' : 'var(--red)'}">${pct >= 0 ? '▲' : '▼'} ${Math.abs(pct)}%</span> vs previous ${N}`;
+  } else delta = `last ${N} days`;
+  document.getElementById('revSummary').innerHTML = `
+    <div class="rc-stat"><div class="k">Total</div><div class="v" style="color:${accent}">${fmtK(total)}</div><div class="s">${delta}</div></div>
+    <div class="rc-stat"><div class="k">Average / day</div><div class="v">${fmtK(total / N)}</div><div class="s">over ${N} days</div></div>
+    <div class="rc-stat"><div class="k">Best day</div><div class="v">${bestI >= 0 ? fmtK(maxV) : '—'}</div><div class="s">${bestI >= 0 ? niceDay(dates[bestI]) : 'no sales yet'}</div></div>`;
+
+  const nm = niceMax(maxV), BARMAX = 124;
+  document.getElementById('revAxis').innerHTML =
+    `<span style="bottom:${BARMAX}px">${fmtK(nm)}</span><span style="bottom:${BARMAX / 2}px">${fmtK(nm / 2)}</span><span style="bottom:0">0</span>`;
+
+  const inner = document.getElementById('revenueChart');
+  inner.style.minWidth = N > 14 ? (N * 28) + 'px' : '100%';
+  const showAll = N <= 14;
+  let lastMonth = '';
+  inner.innerHTML = `<div class="rc-grid"><i style="bottom:${BARMAX}px"></i><i style="bottom:${BARMAX / 2}px"></i><i class="base" style="bottom:0"></i></div>` +
+    dates.map((d, i) => {
+      const v = vals[i], dt = new Date(d + 'T00:00:00');
+      const isToday = d === todayStr, isSel = d === _revSel, wknd = [0, 6].includes(dt.getDay());
+      const h = v > 0 ? Math.max(3, Math.round(v / nm * BARMAX)) : 0;
+      const lbl = fmtK(v);
+      const showVal = v > 0 && ((N <= 7) || (showAll && lbl.length <= 4) || i === bestI || isSel);
+      const monthTag = String(dt.getMonth()) !== lastMonth ? dt.toLocaleDateString('en-GB', { month: 'short' }) : '';
+      lastMonth = String(dt.getMonth());
+      return `<div class="rc-col ${isToday ? 'today' : ''} ${isSel ? 'sel' : ''} ${wknd ? 'wknd' : ''}" onclick="selectRevDay('${d}')">
+        <div class="rc-area">
+          <div class="rc-val" style="${i === bestI ? 'color:var(--green);font-weight:700' : ''}">${showVal ? lbl : ''}</div>
+          ${v > 0 ? `<div class="rc-bar" style="height:${h}px;background:${accent};opacity:${isToday || isSel ? 1 : 0.78}"></div>` : '<div class="rc-zero"></div>'}
+        </div>
+        <div class="rc-dow">${'SMTWTFS'[dt.getDay()]}</div>
+        <div class="rc-dom">${dt.getDate()}</div>
+        <div class="rc-mon">${monthTag}</div>
+      </div>`;
+    }).join('');
+  if (maxV === 0) {
+    inner.insertAdjacentHTML('beforeend', `<div style="position:absolute;left:0;right:0;top:50px;text-align:center;font-size:11px;color:var(--text3)">${metric === 'sold' ? 'No sales' : 'No money received'} in the last ${N} days</div>`);
   }
-  const byDay = {};
-  sales.forEach(s => { byDay[s.date] = (byDay[s.date] || 0) + s.amount; });
-  const vals = last14.map(d => byDay[d] || 0);
-  const maxVal = Math.max(...vals, 1);
 
-  const chartEl = document.getElementById('revenueChart');
-  chartEl.innerHTML = vals.map((v, i) => {
-    const h = Math.round((v / maxVal) * 70) + 10;
-    const label = last14[i].slice(5).replace('-','/');
-    const isToday = last14[i] === today();
-    return `<div class="bar-col">
-      <div class="bar-val">${v > 0 ? fmtShort(v).replace('UGX ','') : ''}</div>
-      <div class="bar" style="height:${h}px;background:${isToday ? 'var(--amber)' : '#2a2a2a'}" title="${fmtShort(v)}"></div>
-      <div class="bar-label">${isToday ? '●' : label}</div>
-    </div>`;
-  }).join('');
-
-  // Product bars
-  const prodRev = {};
-  sales.forEach(s => { prodRev[s.product_name] = (prodRev[s.product_name] || 0) + s.amount; });
-  const sorted = Object.entries(prodRev).sort((a,b) => b[1]-a[1]);
-  const maxProd = sorted[0]?.[1] || 1;
-  const barsEl = document.getElementById('productBars');
-  if (sorted.length === 0) {
-    barsEl.innerHTML = '<div class="empty"><div class="empty-text">No sales yet</div></div>';
-  } else {
-    barsEl.innerHTML = sorted.map(([name, rev]) => `
-      <div class="product-bar-row">
-        <div class="product-bar-label">${name.replace(' Concentrate','').replace(' Starter','★').replace(' Grower','▲')}</div>
-        <div class="product-bar-track"><div class="product-bar-fill" style="width:${Math.round((rev/maxProd)*100)}%"></div></div>
-        <div class="product-bar-val">${fmtShort(rev)}</div>
+  const x = B[_revSel] || { sold: 0, count: 0, cash: 0, momo: 0 };
+  document.getElementById('revDetail').innerHTML = `
+    <div style="background:var(--bg3);border-radius:8px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div style="min-width:0">
+        <div style="font-size:12px;font-weight:700;color:var(--text)">${niceDay(_revSel)}${_revSel === todayStr ? ' · Today' : ''}</div>
+        <div style="font-size:11px;color:var(--text2);margin-top:3px;line-height:1.7">
+          Sold <b style="color:var(--amber)">${fmt(x.sold)}</b> · ${x.count} sale${x.count === 1 ? '' : 's'}<br>
+          Money in <b style="color:var(--green)">${fmt(x.cash + x.momo)}</b> <span style="color:var(--text3)">(cash ${fmtK(x.cash)} · MoMo ${fmtK(x.momo)})</span>
+        </div>
       </div>
-    `).join('');
-  }
+      <button class="chip" onclick="openDayBreakdown('${_revSel}')">Open day ›</button>
+    </div>`;
+  document.getElementById('revHint').textContent =
+    '🧾 Sold = value of sales made that day.  💵 Money in = cash + MoMo actually received that day, including balances paid on older sales.  Tap a bar for details.';
+
+  renderTopProducts(dates);
+}
+
+function renderTopProducts(dates) {
+  const set = new Set(dates);
+  const rows = _prodAll ? _revSales : _revSales.filter(s => set.has(s.date));
+  const prod = {};
+  rows.forEach(s => { const p = prod[s.product_name] || (prod[s.product_name] = { rev: 0, n: 0 }); p.rev += s.amount || 0; p.n++; });
+  const sorted = Object.entries(prod).sort((a, b) => b[1].rev - a[1].rev);
+  const grand = sorted.reduce((a, [, v]) => a + v.rev, 0);
+  const maxRev = sorted[0] ? sorted[0][1].rev : 1;
+  document.getElementById('prodTitle').textContent = 'Top products';
+  document.getElementById('prodScopeChips').innerHTML =
+    `<button class="chip ${_prodAll ? '' : 'active'}" onclick="setProdScope(false)">${_revDays} days</button><button class="chip ${_prodAll ? 'active' : ''}" onclick="setProdScope(true)">All time</button>`;
+  const el = document.getElementById('productBars');
+  if (!sorted.length) { el.innerHTML = '<div class="empty"><div class="empty-text">No sales in this period</div></div>'; return; }
+  const top = sorted.slice(0, 8);
+  el.innerHTML = top.map(([name, v], i) => `
+    <div style="margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">
+        <div style="font-size:12px;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span style="color:var(--text3);margin-right:6px">${i + 1}</span>${esc(name)}</div>
+        <div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap">${fmt(v.rev)} <span style="font-weight:400;color:var(--text3)">· ${Math.round(v.rev / grand * 100)}%</span></div>
+      </div>
+      <div class="product-bar-track" style="margin-top:5px"><div class="product-bar-fill" style="width:${Math.max(2, Math.round(v.rev / maxRev * 100))}%"></div></div>
+      <div style="font-size:9px;color:var(--text3);margin-top:3px">${v.n} sale${v.n === 1 ? '' : 's'}</div>
+    </div>`).join('') + (sorted.length > 8 ? `<div style="font-size:10px;color:var(--text3)">+ ${sorted.length - 8} more product${sorted.length - 8 === 1 ? '' : 's'}</div>` : '');
 }
 
 
@@ -4414,29 +4599,22 @@ async function submitAdjust() {
 // ═══════════════════════════════════════════════
 // EXPENSES
 // ═══════════════════════════════════════════════
-async function renderExpenses() {
-  const expenses = await dbGetAll('expenses');
-  expenses.sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id);
+// ── Expenses: browse by date or grouped by category, filter by category / month ──
+let _expView = 'date', _expPeriod = 'all', _expCat = 'all';
+try { _expView = localStorage.getItem('macktrack_exp_view') || 'date'; } catch (e) {}
+function setExpView(v)   { _expView = v; try { localStorage.setItem('macktrack_exp_view', v); } catch (e) {} renderExpenses(); }
+function setExpPeriod(p) { _expPeriod = p; renderExpenses(); }
+function setExpCat(c)    { _expCat = c; renderExpenses(); }
 
-  const total = expenses.reduce((s,x) => s + x.amount, 0);
-  const thisMonth = new Date().toISOString().slice(0,7);
-  const monthTotal = expenses.filter(e => e.date.startsWith(thisMonth)).reduce((s,x) => s + x.amount, 0);
+const _CAT_COLORS = ['var(--amber)', 'var(--blue)', 'var(--green)', 'var(--red)', '#a78bfa', '#f472b6', '#22d3ee'];
 
-  document.getElementById('expTotal').textContent = fmtShort(total);
-  document.getElementById('expMonth').textContent = fmtShort(monthTotal);
-  document.getElementById('expCountLabel').textContent = expenses.length + ' records';
-
-  const el = document.getElementById('expensesList');
-  if (expenses.length === 0) {
-    el.innerHTML = `<div class="empty"><div class="empty-icon">💸</div><div class="empty-text">No expenses recorded</div></div>`;
-    return;
-  }
-  el.innerHTML = expenses.map(e => `
+function _expenseRow(e, showCat) {
+  return `
     <div class="data-row">
       <div class="data-row-main">
         <div class="data-row-title">${esc(e.description)}</div>
         <div class="data-row-meta">
-          <span class="badge badge-gray">${esc(e.category)}</span>
+          ${showCat ? `<span class="badge badge-gray">${esc(e.category)}</span>` : ''}
           <span class="badge badge-gray">${e.payment_method === 'mobile_money' ? 'MoMo' : 'Cash'}</span>
           <span>${fmtDate(e.date)}</span>
         </div>
@@ -4445,8 +4623,80 @@ async function renderExpenses() {
         <div class="data-row-amount" style="color:var(--red)">${fmtShort(e.amount)}</div>
         <button class="btn btn-danger" style="padding:4px 8px;font-size:10px" onclick="openDeleteModal(${e.id}, 'expenses')">✕</button>
       </div>
+    </div>`;
+}
+
+async function renderExpenses() {
+  const all = await dbGetAll('expenses');
+  all.sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id);
+  all.forEach(e => { e.category = e.category || 'Other'; });
+
+  const monthKey = localISODate().slice(0,7);
+  const total = all.reduce((s,x) => s + x.amount, 0);
+  const monthTotal = all.filter(e => e.date.startsWith(monthKey)).reduce((s,x) => s + x.amount, 0);
+  document.getElementById('expTotal').textContent = fmtShort(total);
+  document.getElementById('expMonth').textContent = fmtShort(monthTotal);
+  document.getElementById('expCountLabel').textContent = all.length + ' records';
+
+  // Period first, then category totals for the chips
+  const rows = _expPeriod === 'month' ? all.filter(e => e.date.startsWith(monthKey)) : all;
+  const byCat = {};
+  rows.forEach(e => { const c = byCat[e.category] || (byCat[e.category] = { total: 0, count: 0 }); c.total += e.amount; c.count++; });
+  const cats = Object.keys(byCat).sort((a,b) => byCat[b].total - byCat[a].total);
+  if (_expCat !== 'all' && !byCat[_expCat]) _expCat = 'all';
+  const color = c => _CAT_COLORS[cats.indexOf(c) % _CAT_COLORS.length];
+
+  const shown = _expCat === 'all' ? rows : rows.filter(e => e.category === _expCat);
+  const shownTotal = shown.reduce((s,x) => s + x.amount, 0);
+
+  const ctl = document.getElementById('expControls');
+  ctl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <div class="chip-row" style="padding:0">
+        <button class="chip ${_expView==='date'?'active':''}" onclick="setExpView('date')">By date</button>
+        <button class="chip ${_expView==='category'?'active':''}" onclick="setExpView('category')">By category</button>
+      </div>
+      <div class="chip-row" style="padding:0">
+        <button class="chip ${_expPeriod==='all'?'active':''}" onclick="setExpPeriod('all')">All time</button>
+        <button class="chip ${_expPeriod==='month'?'active':''}" onclick="setExpPeriod('month')">This month</button>
+      </div>
     </div>
-  `).join('');
+    <div class="chip-row">
+      <button class="chip ${_expCat==='all'?'active':''}" onclick="setExpCat('all')">All <b>${fmtShort(rows.reduce((s,x)=>s+x.amount,0))}</b></button>
+      ${cats.map(c => `<button class="chip ${_expCat===c?'active':''}" onclick="setExpCat(${jsArg(c)})"><span style="width:8px;height:8px;border-radius:50%;background:${color(c)};display:inline-block"></span>${esc(c)} <b>${fmtShort(byCat[c].total)}</b></button>`).join('')}
+    </div>
+    <div style="font-size:10px;color:var(--text3);margin:2px 0 10px">${shown.length} expense${shown.length===1?'':'s'} · ${fmt(shownTotal)}${_expPeriod==='month'?' this month':''}${_expCat!=='all'?' · '+esc(_expCat):''}</div>`;
+
+  const el = document.getElementById('expensesList');
+  if (shown.length === 0) {
+    el.innerHTML = `<div class="empty"><div class="empty-icon">💸</div><div class="empty-text">${all.length ? 'No expenses for this filter' : 'No expenses recorded'}</div></div>`;
+    return;
+  }
+
+  if (_expView === 'date') {
+    el.innerHTML = shown.map(e => _expenseRow(e, true)).join('');
+    return;
+  }
+
+  // Grouped: one block per category, biggest spend first, with its share of the total
+  const groupCats = cats.filter(c => shown.some(e => e.category === c));
+  el.innerHTML = groupCats.map(c => {
+    const items = shown.filter(e => e.category === c);
+    const sum = items.reduce((s,x) => s + x.amount, 0);
+    const pct = shownTotal ? Math.round(sum / shownTotal * 100) : 0;
+    return `
+      <div style="margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
+          <div style="font-size:12px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:7px">
+            <span style="width:9px;height:9px;border-radius:50%;background:${color(c)};display:inline-block"></span>${esc(c)}
+            <span style="font-size:10px;font-weight:400;color:var(--text3)">${items.length} · ${pct}%</span>
+          </div>
+          <div style="font-size:13px;font-weight:700;color:var(--red)">${fmt(sum)}</div>
+        </div>
+        <div style="height:3px;background:var(--bg3);border-radius:2px;margin-bottom:6px"><div style="height:100%;width:${pct}%;background:${color(c)};border-radius:2px"></div></div>
+        ${items.map(e => _expenseRow(e, false)).join('')}
+      </div>`;
+  }).join('');
 }
 
 async function submitExpense() {
@@ -5109,23 +5359,37 @@ function updateBiometricSetupBtn() {
 // ═══════════════════════════════════════════════
 // THEME TOGGLE
 // ═══════════════════════════════════════════════
-function toggleTheme() {
-  const isLight = document.documentElement.classList.toggle('light');
-  document.getElementById('themeToggle').textContent = isLight ? '☀️ Light' : '🌙 Dark';
-  document.querySelector('meta[name="theme-color"]').setAttribute('content', isLight ? '#f4f4f0' : '#0f0f0f');
-  try { localStorage.setItem('macktrack_theme', isLight ? 'light' : 'dark'); } catch(e) {}
+// Three looks: Dark (default) → OLED deep black → Light. One tap on the button cycles.
+const THEMES = {
+  dark:  { label: '🌙', name: 'Dark',  meta: '#0f0f0f' },
+  oled:  { label: '⚫', name: 'OLED black', meta: '#000000' },
+  light: { label: '☀️', name: 'Light', meta: '#f4f4f0' }
+};
+function currentTheme() {
+  const c = document.documentElement.classList;
+  return c.contains('light') ? 'light' : c.contains('oled') ? 'oled' : 'dark';
 }
-
+function applyTheme(name, save) {
+  if (!THEMES[name]) name = 'dark';
+  const root = document.documentElement;
+  root.classList.remove('light', 'oled');
+  if (name !== 'dark') root.classList.add(name);
+  const btn = document.getElementById('themeToggle');
+  if (btn) { btn.textContent = THEMES[name].label; btn.title = 'Look: ' + THEMES[name].name + ' — tap to switch'; }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEMES[name].meta);
+  // Inside Telegram the top bar / background should match too
+  try { if (typeof tgWebApp !== 'undefined' && tgWebApp) { tgWebApp.setHeaderColor(THEMES[name].meta); tgWebApp.setBackgroundColor(THEMES[name].meta); } } catch (e) {}
+  if (save) { try { localStorage.setItem('macktrack_theme', name); } catch (e) {} }
+}
+function toggleTheme() {
+  const order = ['dark', 'oled', 'light'];
+  applyTheme(order[(order.indexOf(currentTheme()) + 1) % order.length], true);
+}
 function loadTheme() {
-  try {
-    const saved = localStorage.getItem('macktrack_theme');
-    if (saved === 'light') {
-      document.documentElement.classList.add('light');
-      const btn = document.getElementById('themeToggle');
-      if (btn) btn.textContent = '☀️ Light';
-      document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f4f4f0');
-    }
-  } catch(e) {}
+  let saved = 'dark';
+  try { saved = localStorage.getItem('macktrack_theme') || 'dark'; } catch (e) {}
+  applyTheme(saved, false);
 }
 
 // ═══════════════════════════════════════════════
@@ -5137,10 +5401,25 @@ function loadTheme() {
 
   const content = document.getElementById('mainContent');
 
+  // A swipe that starts on something that scrolls sideways (the 30-day chart, chip rows,
+  // the tab bar) or on a form field belongs to that element — it must not change the page.
+  function startsOnScroller(target) {
+    for (let el = target; el && el !== content; el = el.parentElement) {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return true;
+      if (el.scrollWidth > el.clientWidth + 2) {
+        const ox = getComputedStyle(el).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+    }
+    return false;
+  }
+  let blocked = false;
+
   content.addEventListener('touchstart', e => {
     touchStartX = e.touches[0].clientX;
     touchStartY = e.touches[0].clientY;
     touchStartTime = Date.now();
+    blocked = startsOnScroller(e.target);
   }, { passive: true });
 
   content.addEventListener('touchend', e => {
@@ -5149,7 +5428,7 @@ function loadTheme() {
     const dt = Date.now() - touchStartTime;
 
     // Must be fast (<350ms), mostly horizontal, and at least 60px
-    if (dt > 350 || Math.abs(dy) > Math.abs(dx) || Math.abs(dx) < 60) return;
+    if (blocked || e._tabSwiped || dt > 350 || Math.abs(dy) > Math.abs(dx) || Math.abs(dx) < 60) return;
 
     const idx = PAGES.indexOf(currentPage);
     if (dx < 0 && idx < PAGES.length - 1) switchPage(PAGES[idx + 1]); // swipe left → next
@@ -5167,7 +5446,7 @@ function loadTheme() {
   }
 
   // Swipe within tab groups (sales tabs, report tabs)
-  const SALE_TABS = ['all', 'unpaid', 'today'];
+  const SALE_TABS = ['all', 'unpaid', 'today', 'pending', 'date', 'customer'];
   const REPORT_TABS = ['rep-summary', 'rep-products', 'rep-adjustments', 'rep-prices'];
 
   function getActiveTab(btnSelector) {
@@ -5190,26 +5469,33 @@ function loadTheme() {
   ['page-sales', 'page-reports'].forEach(pageId => {
     const el = document.getElementById(pageId);
     if (!el) return;
-    let sx = 0, sy = 0, st = 0;
-    el.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); }, { passive: true });
+    let sx = 0, sy = 0, st = 0, tabBlocked = false;
+    el.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); tabBlocked = startsOnScroller(e.target); }, { passive: true });
     el.addEventListener('touchend', e => {
       const dx = e.changedTouches[0].clientX - sx;
       const dy = e.changedTouches[0].clientY - sy;
       const dt = Date.now() - st;
-      if (dt > 350 || Math.abs(dy) > Math.abs(dx) || Math.abs(dx) < 60) return;
+      if (tabBlocked || dt > 350 || Math.abs(dy) > Math.abs(dx) || Math.abs(dx) < 60) return;
 
+      // Move to the next/previous tab. At the first/last tab nothing is consumed, so the
+      // swipe carries on to the page-level handler (previous / next page). One swipe = one action.
+      let tabs, idx, prefix = '';
       if (pageId === 'page-sales') {
-        const idx = SALE_TABS.indexOf(salesFilter);
-        if (dx < 0 && idx < SALE_TABS.length - 1) clickTab('sales-' + SALE_TABS[idx + 1]);
-        if (dx > 0 && idx > 0) clickTab('sales-' + SALE_TABS[idx - 1]);
+        // read the highlighted tab from the screen (the By Customer tab doesn't update salesFilter)
+        const active = document.querySelector('#page-sales .tab-btn.active[data-tab^="sales-"]');
+        if (!active) return;
+        tabs = SALE_TABS; idx = tabs.indexOf(active.dataset.tab.replace('sales-', '')); prefix = 'sales-';
       }
-      if (pageId === 'page-reports') {
+      else {
         const active = document.querySelector('.tab-btn.active[data-tab^="rep-"]');
         if (!active) return;
-        const idx = REPORT_TABS.indexOf(active.dataset.tab);
-        if (dx < 0 && idx < REPORT_TABS.length - 1) clickTab(REPORT_TABS[idx + 1]);
-        if (dx > 0 && idx > 0) clickTab(REPORT_TABS[idx - 1]);
+        tabs = REPORT_TABS; idx = tabs.indexOf(active.dataset.tab);
       }
+      if (idx < 0) return;
+      const next = dx < 0 ? idx + 1 : idx - 1;
+      if (next < 0 || next >= tabs.length) return;
+      clickTab(prefix + tabs[next]);
+      e._tabSwiped = true;
     }, { passive: true });
   });
 })();
@@ -6189,6 +6475,9 @@ function saveLowStockThreshold() {
   showToast('Low stock alert level saved ✓', 'success');
 }
 
+
+// Theme is applied last: THEMES and every helper above must exist first
+loadTheme();
 </script>
 
 
