@@ -470,10 +470,11 @@
           <div>
             <div style="font-size:9px;letter-spacing:2px;text-transform:uppercase;color:var(--amber);margin-bottom:3px">Pending Prepayments</div>
             <div id="pendingCardText" style="font-size:11px;color:var(--text2)"></div>
+            <div id="pendingCardHeld" onclick="event.stopPropagation();openDashDrill('preorders')" style="font-size:10px;color:var(--text3);margin-top:3px"></div>
           </div>
-          <div style="text-align:right">
-            <div id="pendingCardAmount" style="font-family:var(--font-display);font-size:16px;font-weight:900;color:var(--amber)"></div>
-            <div style="font-size:9px;color:var(--text3)">outstanding · tap ›</div>
+          <div style="text-align:right;flex:0 0 auto;margin-left:10px">
+            <div id="pendingCardAmount" style="font-family:var(--font-display);font-size:16px;font-weight:900;color:var(--amber);white-space:nowrap"></div>
+            <div style="font-size:9px;color:var(--text3)">to receive · tap ›</div>
           </div>
         </div>
       </div>
@@ -1417,7 +1418,7 @@ function setSalesQtyFilter(type) {
 
 async function filterDayBreakdown(date, type) {
   const [allSales] = await Promise.all([dbGetAll('sales')]);
-  const daySales = allSales.filter(s => s.date === date);
+  const daySales = allSales.filter(s => isDelivered(s) && revenueDate(s) === date);
   const filtered = type === 'all' ? daySales : daySales.filter(s => s.quantity_type === type);
 
   // Update button styles
@@ -1547,11 +1548,14 @@ async function updatePendingCard() {
     const partials = pending.filter(s => s.payment_status === 'partial').length;
 
     const parts = [];
-    if (deposits) parts.push(deposits + ' awaiting collection');
+    if (deposits) parts.push(deposits + ' pre-order' + (deposits === 1 ? '' : 's') + ' to deliver');
     if (partials) parts.push(partials + ' balance owing');
 
     document.getElementById('pendingCardText').textContent = parts.join(' · ');
     document.getElementById('pendingCardAmount').textContent = fmt(totalOutstanding);
+    const pre = preorderStats(sales);
+    const heldEl = document.getElementById('pendingCardHeld');
+    if (heldEl) heldEl.innerHTML = pre.count ? '📦 deposits held <b style="color:var(--amber)">' + fmt(pre.held) + '</b> · not revenue until delivered ›' : '';
     if (card) card.style.display = 'block';
   } catch(e) {}
 }
@@ -1912,10 +1916,12 @@ async function tgAnswer(text, data) {
     return '💸 Expenses for ' + label + ': ' + fmt(total) + ' across ' + rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies') + '.';
   }
 
-  const rows = sales.filter(s => inRange(s.date));
+  const rows = sales.filter(s => isDelivered(s) && inRange(revenueDate(s)));            // delivered goods only
+  const preBooked = sales.filter(s => s.payment_status === 'deposit' && inRange(s.date));
+  const preNote = preBooked.length ? '\n📦 ' + preBooked.length + ' pre-order' + (preBooked.length === 1 ? '' : 's') + ' booked (' + fmt(preBooked.reduce((a, x) => a + x.amount, 0)) + ') — not counted until delivered.' : '';
 
   if (t.includes('top') || t.includes('best') || t.includes('higher') || t.includes('highest')) {
-    if (!rows.length) return 'No sales recorded for ' + label + ' yet.';
+    if (!rows.length) return 'No sales recorded for ' + label + ' yet.' + preNote;
     const byProduct = {};
     for (const s of rows) {
       const key = s.product_name;
@@ -1928,12 +1934,12 @@ async function tgAnswer(text, data) {
     return '🏆 Top seller for ' + label + ': ' + escHtml(name) + ' — ' + fmt(stat.revenue) + ' (' + stat.qty + ' units).';
   }
 
-  if (!rows.length) return 'No sales recorded for ' + label + ' yet.';
+  if (!rows.length) return 'No sales recorded for ' + label + ' yet.' + preNote;
   const total = rows.reduce((s, r) => s + (r.amount || 0), 0);
-  const unpaid = rows.filter(r => r.payment_status !== 'paid').reduce((s, r) => s + (r.balance || 0), 0);
+  const unpaid = rows.reduce((s, r) => s + saleOwed(r), 0);
   let out = '🧾 Sales for ' + label + ': ' + rows.length + ' sale' + (rows.length === 1 ? '' : 's') + ', total ' + fmt(total) + '.';
   if (unpaid > 0) out += '\n⚠ Outstanding balance: ' + fmt(unpaid);
-  return out;
+  return out + preNote;
 }
 
 const _tgFailCount = {};   // update_id → failed attempts (so one bad message can never block the bot)
@@ -2178,6 +2184,7 @@ function sanitizeBackup(data) {
         if (row.payment_method !== undefined && row.payment_method !== null && !_METHODS.includes(row.payment_method)) throw new Error('bad payment method in ' + where);
         ['amount','quantity_value','paid_amount','balance','discount'].forEach(f => { row[f] = num(row[f], where); });
         if (row.id !== undefined && !Number.isInteger(Number(row.id))) throw new Error('bad id in ' + where);
+        if (row.delivered_date !== undefined && row.delivered_date !== null && !_ISO_DATE.test(String(row.delivered_date))) throw new Error('bad delivery date in ' + where);
         if (Array.isArray(row.payments)) row.payments = row.payments.map(p => {
           if (!_METHODS.includes(p.method)) throw new Error('bad payment method in ' + where);
           if (p.date !== undefined && !_ISO_DATE.test(String(p.date))) throw new Error('bad payment date in ' + where);
@@ -2948,9 +2955,11 @@ async function renderDashboard() {
 
   const [sales, expenses] = await Promise.all([dbGetAll('sales'), dbGetAll('expenses')]);
 
-  const totalRevenue = sales.reduce((s,x) => s + x.amount, 0);
-  const paidRevenue = sales.filter(x => x.payment_status === 'paid').reduce((s,x) => s + x.amount, 0);
-  const unpaidRevenue = sales.filter(x => x.payment_status === 'unpaid').reduce((s,x) => s + x.amount, 0);
+  // Revenue = delivered goods only. Revenue = Paid + Owed, always.
+  const delivered = sales.filter(isDelivered);
+  const totalRevenue = delivered.reduce((s,x) => s + x.amount, 0);
+  const paidRevenue = delivered.reduce((s,x) => s + getSaleCashReceived(x) + getSaleMomoReceived(x), 0);
+  const unpaidRevenue = delivered.reduce((s,x) => s + saleOwed(x), 0);
   // Cash/MoMo actually received — uses payments[] for accurate split tracking
   const paidCash = sales.reduce((s,x) => s + getSaleCashReceived(x), 0);
   const paidMomo = sales.reduce((s,x) => s + getSaleMomoReceived(x), 0);
@@ -2959,7 +2968,7 @@ async function renderDashboard() {
   const momoExp = expenses.filter(x => x.payment_method === 'mobile_money').reduce((s,x) => s + x.amount, 0);
 
   document.getElementById('statRevenue').textContent = fmtShort(totalRevenue);
-  document.getElementById('statSalesCount').textContent = sales.length + ' sales recorded';
+  document.getElementById('statSalesCount').textContent = delivered.length + ' sale' + (delivered.length === 1 ? '' : 's') + ' delivered';
   document.getElementById('statPaid').textContent = fmtShort(paidRevenue);
   document.getElementById('statUnpaid').textContent = fmtShort(unpaidRevenue);
   document.getElementById('statBankable').textContent = fmtShort(paidCash - cashExp);
@@ -3030,10 +3039,11 @@ function selectRevDay(d) { _revSel = d; renderDashChart(); }
 // One pass: per day → sold, number of sales, cash in, MoMo in (money counted on the day it arrived)
 function buildDayBuckets(sales) {
   const b = {};
-  const get = d => b[d] || (b[d] = { sold: 0, count: 0, cash: 0, momo: 0 });
+  const get = d => b[d] || (b[d] = { sold: 0, count: 0, cash: 0, momo: 0, pre: 0, preN: 0 });
   sales.forEach(s => {
     const x = get(s.date);
-    x.sold += s.amount || 0; x.count++;
+    if (isDelivered(s)) { const r = get(revenueDate(s)); r.sold += s.amount || 0; r.count++; }   // revenue: the day goods left
+    else { x.pre += s.amount || 0; x.preN++; }                                                  // booked, not revenue yet
     if (s.payments && s.payments.length) {
       s.payments.forEach(p => {
         const y = get(p.date || s.date);
@@ -3112,7 +3122,7 @@ function renderDashChart() {
     inner.insertAdjacentHTML('beforeend', `<div style="position:absolute;left:0;right:0;top:50px;text-align:center;font-size:11px;color:var(--text3)">${metric === 'sold' ? 'No sales' : 'No money received'} in the last ${N} days</div>`);
   }
 
-  const x = B[_revSel] || { sold: 0, count: 0, cash: 0, momo: 0 };
+  const x = B[_revSel] || { sold: 0, count: 0, cash: 0, momo: 0, pre: 0, preN: 0 };
   document.getElementById('revDetail').innerHTML = `
     <div style="background:var(--bg3);border-radius:8px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
       <div style="min-width:0">
@@ -3120,19 +3130,20 @@ function renderDashChart() {
         <div style="font-size:11px;color:var(--text2);margin-top:3px;line-height:1.7">
           Sold <b style="color:var(--amber)">${fmt(x.sold)}</b> · ${x.count} sale${x.count === 1 ? '' : 's'}<br>
           Money in <b style="color:var(--green)">${fmt(x.cash + x.momo)}</b> <span style="color:var(--text3)">(cash ${fmtK(x.cash)} · MoMo ${fmtK(x.momo)})</span>
+          ${x.preN ? `<br><span style="color:var(--amber)">📦 ${x.preN} pre-order${x.preN === 1 ? '' : 's'} booked (${fmt(x.pre)}) — revenue once delivered</span>` : ''}
         </div>
       </div>
       <button class="chip" onclick="openDayBreakdown('${_revSel}')">Open day ›</button>
     </div>`;
   document.getElementById('revHint').textContent =
-    '🧾 Sold = value of sales made that day.  💵 Money in = cash + MoMo actually received that day, including balances paid on older sales.  Tap a bar for details.';
+    '🧾 Sold = goods delivered that day (pre-orders count once delivered).  💵 Money in = cash + MoMo actually received that day, including deposits and balances.  Tap a bar for details.';
 
   renderTopProducts(dates);
 }
 
 function renderTopProducts(dates) {
   const set = new Set(dates);
-  const rows = _prodAll ? _revSales : _revSales.filter(s => set.has(s.date));
+  const rows = _revSales.filter(s => isDelivered(s) && (_prodAll || set.has(revenueDate(s))));
   const prod = {};
   rows.forEach(s => { const p = prod[s.product_name] || (prod[s.product_name] = { rev: 0, n: 0 }); p.rev += s.amount || 0; p.n++; });
   const sorted = Object.entries(prod).sort((a, b) => b[1].rev - a[1].rev);
@@ -4017,10 +4028,10 @@ async function renderCustomerPanel() {
   for (const s of sales) {
     const name = s.customer_name || 'Walk-in';
     if (name === 'Walk-in') continue; // nothing to trace for an unnamed customer
-    if (!byCust[name]) byCust[name] = { name, total: 0, owed: 0, count: 0, last: '' };
+    if (!byCust[name]) byCust[name] = { name, total: 0, owed: 0, held: 0, pre: 0, count: 0, last: '' };
     const c = byCust[name];
-    c.total += s.amount || 0;
-    c.owed += s.balance || 0;
+    if (s.payment_status === 'deposit') { c.held += getSaleCashReceived(s) + getSaleMomoReceived(s); c.pre++; }
+    else { c.total += s.amount || 0; c.owed += saleOwed(s); }
     c.count += 1;
     if (s.date > c.last) c.last = s.date;
   }
@@ -4049,15 +4060,17 @@ async function renderCustomerPanel() {
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
         <div class="data-row-amount" style="color:var(--text)">${fmtShort(c.total)}</div>
-        ${c.owed > 0 ? `<span class="badge badge-red">Owes ${fmt(c.owed)}</span>` : `<span class="badge badge-green">Settled</span>`}
+        ${c.owed > 0 ? `<span class="badge badge-red">Owes ${fmt(c.owed)}</span>` : (c.pre ? '' : `<span class="badge badge-green">Settled</span>`)}
+        ${c.pre ? `<span class="badge badge-amber">📦 Pre-order · held ${fmt(c.held)}</span>` : ''}
       </div>
     </div>`).join('');
 }
 
 async function openCustomerHistory(name) {
   const sales = (await dbGetAll('sales')).filter(s => s.customer_name === name).sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id);
-  const total = sales.reduce((a,s)=>a+s.amount,0);
-  const owed = sales.reduce((a,s)=>a+s.balance,0);
+  const total = sales.filter(isDelivered).reduce((a,s)=>a+s.amount,0);     // delivered goods only
+  const owed = sales.reduce((a,s)=>a+saleOwed(s),0);
+  const held = sales.filter(s => s.payment_status === 'deposit').reduce((a,s)=>a+getSaleCashReceived(s)+getSaleMomoReceived(s),0);
   const cash = sales.reduce((a,s)=>a+getSaleCashReceived(s),0);
   const momo = sales.reduce((a,s)=>a+getSaleMomoReceived(s),0);
 
@@ -4077,6 +4090,9 @@ async function openCustomerHistory(name) {
         <div style="font-size:11px;font-weight:700;color:var(--text)">${fmtShort(cash)} / ${fmtShort(momo)}</div>
       </div>
     </div>`;
+
+  if (held > 0) document.getElementById('custHistSummary').insertAdjacentHTML('beforeend',
+    `<div style="font-size:11px;color:var(--amber);margin:-2px 0 10px;line-height:1.6">📦 Holding <b>${fmt(held)}</b> for goods not yet delivered — not counted as revenue until delivery.</div>`);
 
   // Group by txn_id so a multi-item sale shows as one card, not several
   const groups = [];
@@ -4372,6 +4388,7 @@ async function submitPayment() {
   if (!sale.payments) sale.payments = [];
   if (amtNow > 0) sale.payments.push({ amount: amtNow, method, date: payDate, ts: new Date().toISOString() });
   sale.payment_status = newStatus;
+  if (deduct) sale.delivered_date = payDate;      // revenue is counted from this day
   sale.paid_amount = newTotalPaid;
   sale.balance = Math.max(0, newBalance);
   if (deduct && inv) { inv.current_stock = r2((inv.current_stock || 0) - sale.quantity_value); await dbPut('inventory', inv); }
@@ -4811,13 +4828,11 @@ async function openDeleteModal(id, type) {
 async function renderReports() {
   const [sales, expenses] = await Promise.all([dbGetAll('sales'), dbGetAll('expenses')]);
 
-  const totalRev = sales.reduce((s,x) => s + x.amount, 0);
-  const paidRev = sales.reduce((s,x) => s + getSaleCashReceived(x) + getSaleMomoReceived(x), 0);
-  const unpaidRev = sales.reduce((s,x) => {
-    if (x.payment_status === 'unpaid') return s + x.amount;
-    if (x.payment_status === 'partial' || x.payment_status === 'deposit') return s + (x.balance || 0);
-    return s;
-  }, 0);
+  const deliveredAll = sales.filter(isDelivered);
+  const preAll = preorderStats(sales);
+  const totalRev = deliveredAll.reduce((s,x) => s + x.amount, 0);
+  const paidRev = deliveredAll.reduce((s,x) => s + getSaleCashReceived(x) + getSaleMomoReceived(x), 0);
+  const unpaidRev = deliveredAll.reduce((s,x) => s + saleOwed(x), 0);
   const totalExp = expenses.reduce((s,x) => s + x.amount, 0);
   // Cash/MoMo actually received — uses payments[] for accurate split tracking
   const paidCash = sales.reduce((s,x) => s + getSaleCashReceived(x), 0);
@@ -4826,9 +4841,11 @@ async function renderReports() {
   const momoExp = expenses.filter(x => x.payment_method === 'mobile_money').reduce((s,x) => s + x.amount, 0);
 
   const rows = [
-    ['Total Revenue', fmt(totalRev), 'amber'],
+    ['Total Revenue (delivered goods)', fmt(totalRev), 'amber'],
     ['Paid Revenue', fmt(paidRev), 'green'],
-    ['Unpaid / Credit', fmt(unpaidRev), 'red'],
+    ['Unpaid / Credit (goods taken)', fmt(unpaidRev), 'red'],
+    ['Pre-order deposits held (not revenue yet)', fmt(preAll.held), 'amber'],
+    ['Pre-orders still to receive', fmt(preAll.toReceive), 'blue'],
     ['Total Expenses', fmt(totalExp), 'red'],
     ['Bankable Cash (Cash - CashExp)', fmt(paidCash - cashExp), 'green'],
     ['MoMo Balance (MoMo - MomoExp)', fmt(paidMomo - momoExp), 'blue'],
@@ -5654,7 +5671,7 @@ async function openBankableLedger() {
 
   // Get all unique dates that have sales or expenses
   const allDates = [...new Set([
-    ...sales.map(s => s.date),
+    ...sales.filter(isDelivered).map(revenueDate),
     ...paymentDates(sales),
     ...expenses.map(e => e.date)
   ])].sort((a,b) => b.localeCompare(a));
@@ -5664,7 +5681,7 @@ async function openBankableLedger() {
     el.innerHTML = '<div style="text-align:center;padding:32px;color:var(--text3)">No history yet.</div>';
   } else {
     el.innerHTML = allDates.map(date => {
-      const daySales = sales.filter(s => s.date === date);
+      const daySales = sales.filter(s => isDelivered(s) && revenueDate(s) === date);
       const dayExp   = expenses.filter(e => e.date === date);
       const cash = cashReceivedOn(sales, date);
       const momo = momoReceivedOn(sales, date);
@@ -5691,7 +5708,7 @@ async function openBankableLedger() {
 async function openDayBreakdown(date) {
   // Always calculate live from DB — reflects backdated entries
   const [allSales, allExp] = await Promise.all([dbGetAll('sales'), dbGetAll('expenses')]);
-  const daySales = allSales.filter(s => s.date === date);
+  const daySales = allSales.filter(s => isDelivered(s) && revenueDate(s) === date);
   const dayExp   = allExp.filter(e => e.date === date);
 
   const cash = cashReceivedOn(allSales, date);
@@ -5701,7 +5718,7 @@ async function openDayBreakdown(date) {
   const bankable = cash - cashExp;
 
   // Older sales that were (part-)paid on this day — shown separately below
-  const latePaid = allSales.filter(s => s.date !== date && (s.payments||[]).some(p => (p.date || s.date) === date && p.amount > 0));
+  const latePaid = allSales.filter(s => !(isDelivered(s) && revenueDate(s) === date) && (s.payments||[]).some(p => (p.date || s.date) === date && p.amount > 0));
 
   const label = new Date(date+'T00:00:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
   document.getElementById('bankableDayTitle').textContent = label;
@@ -5754,7 +5771,7 @@ async function openDayBreakdown(date) {
   }
 
   if (latePaid.length) {
-    html += `<div style="font-size:9px;letter-spacing:2px;text-transform:uppercase;color:var(--text3);margin:14px 0 8px">BALANCES COLLECTED ON OLDER SALES (${latePaid.length})</div>`;
+    html += `<div style="font-size:9px;letter-spacing:2px;text-transform:uppercase;color:var(--text3);margin:14px 0 8px">PRE-ORDER DEPOSITS &amp; BALANCES COLLECTED (${latePaid.length})</div>`;
     latePaid.forEach(s => {
       const pays = (s.payments||[]).filter(p => (p.date || s.date) === date && p.amount > 0);
       html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--border)">
@@ -5897,7 +5914,7 @@ async function openDayClose() {
     showToast('Today is already closed ✓', 'success'); return;
   }
   const [sales, expenses] = await Promise.all([dbGetAll('sales'), dbGetAll('expenses')]);
-  const todaySales = sales.filter(s => s.date === todayStr);
+  const todaySales = sales.filter(s => isDelivered(s) && revenueDate(s) === todayStr);   // goods delivered today
   const todayExp = expenses.filter(e => e.date === todayStr);
   const cash = cashReceivedOn(sales, todayStr);   // money that actually arrived today,
   const momo = momoReceivedOn(sales, todayStr);   // including balances on older sales
@@ -5977,8 +5994,8 @@ async function renderDayCloseTab() {
 async function renderMonthlySummary() {
   const [sales, expenses] = await Promise.all([dbGetAll('sales'), dbGetAll('expenses')]);
   const byMonth = {};
-  sales.forEach(s => {
-    const m = s.date.slice(0,7);
+  sales.filter(isDelivered).forEach(s => {          // by the month the goods were delivered
+    const m = revenueDate(s).slice(0,7);
     if (!byMonth[m]) byMonth[m] = { sales:[], expenses:[] };
     byMonth[m].sales.push(s);
   });
@@ -6124,13 +6141,13 @@ async function openDashDrill(type) {
 
   if (type === 'revenue') {
     title = 'Total Revenue';
-    items = [...sales].sort((a,b) => b.date.localeCompare(a.date) || (b.id - a.id));
+    items = sales.filter(isDelivered).sort((a,b) => revenueDate(b).localeCompare(revenueDate(a)) || b.id - a.id);
     const total = items.reduce((a,s) => a + s.amount, 0);
     const byProduct = {};
     items.forEach(s => { byProduct[s.product_name] = (byProduct[s.product_name]||0) + s.amount; });
     const topRows = Object.entries(byProduct).sort((a,b) => b[1]-a[1]).map(([k,v]) =>
       `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)">
-        <span style="font-size:11px;color:var(--text2)">${k}</span>
+        <span style="font-size:11px;color:var(--text2)">${esc(k)}</span>
         <span style="font-size:11px;font-weight:700;color:var(--amber)">${fmt(v)}</span>
       </div>`).join('');
     summaryHTML = `<div style="background:var(--bg3);border-radius:8px;padding:12px;margin-bottom:10px">
@@ -6141,7 +6158,7 @@ async function openDashDrill(type) {
 
   } else if (type === 'paid') {
     title = 'Paid Revenue';
-    items = sales.filter(s => s.payment_status === 'paid').sort((a,b) => b.date.localeCompare(a.date));
+    items = sales.filter(s => isDelivered(s) && getSaleCashReceived(s) + getSaleMomoReceived(s) > 0).sort((a,b) => revenueDate(b).localeCompare(revenueDate(a)) || b.id - a.id);
     const cash = items.reduce((a,s) => a+getSaleCashReceived(s), 0);
     const momo = items.reduce((a,s) => a+getSaleMomoReceived(s), 0);
     summaryHTML = `<div style="background:var(--bg3);border-radius:8px;padding:12px;margin-bottom:10px">
@@ -6163,14 +6180,15 @@ async function openDashDrill(type) {
 
   } else if (type === 'unpaid') {
     title = 'Unpaid / Credit';
-    items = sales.filter(s => s.payment_status === 'unpaid').sort((a,b) => b.date.localeCompare(a.date));
-    const total = items.reduce((a,s) => a+s.amount, 0);
+    // Only goods the customer has already taken; pre-orders are not debts
+    items = sales.filter(s => isDelivered(s) && saleOwed(s) > 0).sort((a,b) => revenueDate(b).localeCompare(revenueDate(a)) || b.id - a.id);
+    const total = items.reduce((a,s) => a + saleOwed(s), 0);
     // Group by customer
     const byCust = {};
-    items.forEach(s => { const c = s.customer_name||'Walk-in'; byCust[c]=(byCust[c]||0)+s.amount; });
+    items.forEach(s => { const c = s.customer_name||'Walk-in'; byCust[c]=(byCust[c]||0)+saleOwed(s); });
     const custRows = Object.entries(byCust).sort((a,b)=>b[1]-a[1]).map(([k,v])=>
       `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)">
-        <span style="font-size:11px;color:var(--text2)">${k}</span>
+        <span style="font-size:11px;color:var(--text2)">${esc(k)}</span>
         <span style="font-size:11px;font-weight:700;color:var(--red)">${fmt(v)}</span>
       </div>`).join('');
     summaryHTML = `<div style="background:var(--bg3);border-radius:8px;padding:12px;margin-bottom:10px">
@@ -6179,6 +6197,19 @@ async function openDashDrill(type) {
       ${custRows}
     </div>`;
 
+  } else if (type === 'preorders') {
+    title = 'Pre-orders — goods not delivered';
+    items = sales.filter(s => s.payment_status === 'deposit').sort((a,b) => b.date.localeCompare(a.date) || b.id - a.id);
+    const st = preorderStats(sales);
+    summaryHTML = `<div style="background:var(--bg3);border-radius:8px;padding:12px;margin-bottom:10px">
+      <div style="font-size:22px;font-weight:900;font-family:var(--font-display);color:var(--amber);margin-bottom:8px">${fmt(st.held)}</div>
+      <div style="display:flex;gap:10px">
+        <div style="flex:1;background:var(--bg2);border-radius:6px;padding:8px;text-align:center"><div style="font-size:9px;color:var(--text3);letter-spacing:1px">BOOKED</div><div style="font-size:13px;font-weight:700">${fmt(st.value)}</div></div>
+        <div style="flex:1;background:var(--bg2);border-radius:6px;padding:8px;text-align:center"><div style="font-size:9px;color:var(--text3);letter-spacing:1px">HELD</div><div style="font-size:13px;font-weight:700;color:var(--amber)">${fmt(st.held)}</div></div>
+        <div style="flex:1;background:var(--bg2);border-radius:6px;padding:8px;text-align:center"><div style="font-size:9px;color:var(--text3);letter-spacing:1px">TO RECEIVE</div><div style="font-size:13px;font-weight:700">${fmt(st.toReceive)}</div></div>
+      </div>
+      <div style="font-size:10px;color:var(--text3);margin-top:8px;line-height:1.6">The deposits are cash you already hold. They become revenue the day each order is delivered (Pending → Deliver goods).</div>
+    </div>`;
   } else if (type === 'momo' || type === 'cash') {
     const getAmt = type === 'momo' ? getSaleMomoReceived : getSaleCashReceived;
     title = type === 'momo' ? 'MoMo Received' : 'Cash Received';
@@ -6217,7 +6248,7 @@ async function openDashDrill(type) {
     items.forEach(e => { byCat[e.category]=(byCat[e.category]||0)+e.amount; });
     const catRows = Object.entries(byCat).sort((a,b)=>b[1]-a[1]).map(([k,v])=>
       `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)">
-        <span style="font-size:11px;color:var(--text2)">${k}</span>
+        <span style="font-size:11px;color:var(--text2)">${esc(k)}</span>
         <span style="font-size:11px;font-weight:700;color:var(--red)">${fmt(v)}</span>
       </div>`).join('');
     summaryHTML = `<div style="background:var(--bg3);border-radius:8px;padding:12px;margin-bottom:10px">
@@ -6247,7 +6278,9 @@ async function openDashDrill(type) {
         <div style="font-family:var(--font-display);font-size:13px;font-weight:700;color:var(--red)">${fmt(e.amount)}</div>
       </div>`).join('');
   } else {
-    const portionOf = type === 'momo' ? getSaleMomoReceived : type === 'cash' ? getSaleCashReceived : null;
+    const portionOf = type === 'momo' ? getSaleMomoReceived : type === 'cash' ? getSaleCashReceived
+      : type === 'paid' ? (x => getSaleCashReceived(x) + getSaleMomoReceived(x)) : type === 'unpaid' ? saleOwed
+      : type === 'preorders' ? (x => getSaleCashReceived(x) + getSaleMomoReceived(x)) : null;
     listEl.innerHTML = items.map(s => {
       const shown = portionOf ? portionOf(s) : s.amount;
       const isPartialPortion = portionOf && shown < s.amount;
@@ -6377,6 +6410,25 @@ function getSaleMomoReceived(s) {
   if (s.payment_status==='paid' && s.payment_method==='mobile_money') return s.amount;
   if ((s.payment_status==='partial'||s.payment_status==='deposit') && s.payment_method==='mobile_money') return s.paid_amount||0;
   return 0;
+}
+
+// ── What counts as revenue ──
+// Revenue = goods that have LEFT the store, counted on the day they left (delivery day).
+// A pre-order/deposit is a customer's money for goods still in your stock: it is cash
+// received, but NOT revenue until the goods are delivered.
+function isDelivered(s) { return s.payment_status !== 'deposit'; }
+function revenueDate(s) { return s.delivered_date || s.date; }
+// What a customer still owes on goods they have already taken (never on undelivered pre-orders)
+function saleOwed(s) {
+  if (s.payment_status === 'deposit' || s.payment_status === 'paid') return 0;
+  if (s.balance !== undefined && s.balance !== null) return Math.max(0, s.balance);
+  return Math.max(0, (s.amount || 0) - getSaleCashReceived(s) - getSaleMomoReceived(s));
+}
+function preorderStats(sales) {
+  const list = sales.filter(s => s.payment_status === 'deposit');
+  const held = list.reduce((a, s) => a + getSaleCashReceived(s) + getSaleMomoReceived(s), 0);
+  const value = list.reduce((a, s) => a + (s.amount || 0), 0);
+  return { list, count: list.length, value, held, toReceive: Math.max(0, value - held) };
 }
 
 // ── Money received ON A GIVEN DAY, by the date each payment was actually made ──
