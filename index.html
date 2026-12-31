@@ -1,4 +1,850 @@
 <!DOCTYPE html>
+<!--
+##############################################################################
+#  MACKTRACK  -  DEVELOPER HANDOFF GUIDE                                     #
+#  Read ALL of this before changing anything. It was written at the end of a  #
+#  very long build and maintenance chat so that a NEW Claude chat (or any    #
+#  developer) knows exactly what this app is, why it is built this way, what  #
+#  rules the owner depends on, and which mistakes already happened.           #
+##############################################################################
+
+Contents
+  0  Golden rules (the ones that matter most)
+  1  What this app is and who uses it
+  2  Files, hosting and how to deploy
+  3  Runtime architecture and START-UP ORDER (a trap lives here)
+  4  Data model (IndexedDB, localStorage, sessionStorage)
+  5  MONEY AND STOCK RULES  (the heart of the app)
+  6  What every dashboard / report number means
+  7  Telegram integration
+  8  Cloudflare Worker (macktrack-summaries.js)
+  9  Backup, restore and moving to another machine
+ 10  Security model
+ 11  UI conventions, themes, formatting helpers
+ 12  Navigation, swipes, connection pill
+ 13  TESTING PLAYBOOK  (mandatory before shipping)
+ 13b A ready-to-run smoke test script (embedded below)
+ 14  Bugs that already happened (do not re-introduce)
+ 15  Known limitations, dormant features, ideas
+ 16  Owner and working-style notes
+ 17  Function index by area
+ 18  Chronological history of what was built
+
+==============================================================================
+0. GOLDEN RULES
+==============================================================================
+ 1. NEVER ship on a syntax check alone. A syntax check (the node syntax-check option) cannot see
+    runtime errors. One shipped change called loadTheme() before the const it
+    needs existed (a "temporal dead zone" error). The error stopped the whole
+    script, init() never ran, and the app looked totally broken: no swiping, no
+    theme button, no data. ALWAYS load the real page in a real browser engine
+    (Playwright + Chromium are available in the sandbox), watch for page errors,
+    and click through the flows. Section 13 has the exact method.
+ 2. The owner has LIVE business data. Changes must be additive and safe. Never
+    change the shape of stored records without keeping old records working
+    (old sales have no delivered_date, no payments[], etc. - every helper has a
+    fallback). Anything that rewrites data must validate first and be able to
+    roll back (see safeRestore).
+ 3. Money must always reconcile. Revenue = Paid + Owed. Cash/MoMo totals come
+    from payments[] and the DATE EACH PAYMENT WAS MADE. Read section 5 fully
+    before touching any total, list or report.
+ 4. Everything that a person typed is untrusted. Escape it when it goes into
+    HTML (esc(), jsArg(), escHtml() for Telegram). Do NOT escape text that goes
+    into textContent or CSV. See section 10.
+ 5. This file is PUBLIC (GitHub Pages). Never put tokens, chat ids, codes or
+    personal data in it. The old bot token, chat id and reset code were once in
+    here and were removed; they still exist in old git history, so tokens must
+    be treated as rotated.
+ 6. Single-file by design: HTML + CSS + vanilla JS, no build step, no libraries.
+    Keep it that way (the owner edits by replacing one file in GitHub).
+ 7. Mobile first. Test at 360, 390 and 430 px wide, in Dark, OLED and Light.
+ 8. Verify claims against THIS file. At one point an outside AI reviewed the app
+    and described code that did not exist here (localStorage arrays, costPrice,
+    updateStats...). Always grep/read the real code before believing a review.
+ 9. Keep this guide up to date when you change behaviour.
+
+==============================================================================
+1. WHAT THIS APP IS
+==============================================================================
+MackTrack is an offline-first Progressive Web App for a small poultry / pig
+FEED and PREMIX retail business in Uganda.
+ * Currency: UGX (whole shillings, no cents). Time zone: East Africa Time,
+   UTC+3, no daylight saving. All dates in the app are LOCAL calendar dates.
+ * It records sales (bags and loose kg), customers, payments (cash and mobile
+   money = "MoMo"), stock, restocks, bag opening, expenses, daily closing,
+   reports, and gives Telegram notifications / Q&A / backups.
+ * It is used on an Android phone, either in Chrome (installed PWA) or inside
+   Telegram as a Mini App (bot menu button opens the GitHub Pages URL).
+ * One owner-operator, no staff accounts, no server of its own. All business
+   data lives in the browser (IndexedDB) on the device. Backups go to a private
+   GitHub Gist, to a pinned Telegram message, and to downloadable JSON files.
+ * Products are Broiler/Layer/Pig style feeds and premixes sold as 25kg bags,
+   50kg bags and LOOSE kilograms. The product list and the price list are owner
+   editable (stored in localStorage) - the defaults in the code are only seeds.
+
+==============================================================================
+2. FILES, HOSTING, DEPLOY
+==============================================================================
+ index.html                 THIS FILE: the entire app.
+ sw.js (+ manifest, icons/) Service worker, web manifest and icons sit next to
+                            index.html in the GitHub repo. They are NOT inside
+                            this file and were not edited in this chat. This
+                            file registers ./sw.js. If a new version does not
+                            appear on the phone, the old cached version is being
+                            served: reload twice / clear site data (back up
+                            first!).
+ macktrack-summaries.js     Cloudflare Worker: scheduled read-only Telegram
+                            summaries (section 8). Deployed separately.
+ macktrack-telegram-bot.js  OBSOLETE webhook bot from early in the chat.
+                            Replaced by in-app polling. Safe to delete. Do not
+                            revive it: a Telegram bot cannot use a webhook and
+                            getUpdates at the same time.
+Hosting: a public GitHub repository served by GitHub Pages (https). The same
+URL is set as the bot's Menu Button in BotFather so Telegram launches the app.
+Deploy: replace index.html in the repo (and paste macktrack-summaries.js into
+the Cloudflare Worker editor when it changed). No build, no bundler.
+Telegram SDK: a script tag loads telegram.org/js/telegram-web-app.js in the
+head. Offline or outside Telegram it simply fails; the app checks window
+.Telegram before using it.
+
+==============================================================================
+3. RUNTIME ARCHITECTURE AND START-UP ORDER
+==============================================================================
+File order (top to bottom):
+  head      meta tags, an inline script (id="earlyTheme") that applies the saved
+            theme class BEFORE first paint (no flash), the Telegram SDK tag,
+            Google Fonts (fail gracefully offline), then ALL the CSS.
+  body      top bar (logo, theme button, connection pill, Sync button), five
+            pages inside #mainContent (dashboard, sales, inventory, expenses,
+            reports), the bottom nav, then most modals (div.modal-overlay).
+  script    ONE main script tag (the only script tag WITHOUT attributes).
+  after the script: a few "late" modals (sync/backup, ask-confirm, paste-text,
+            undo-plan, customer history, etc.) and the closing tags.
+TRAPS:
+ * Elements that sit AFTER the main script tag (the late modals) do not exist
+   yet while top-level code and init() run. Only touch them from event handlers
+   or after a modal is opened, never at load time.
+ * const / let declared LOWER in the script than the line "init();" are in the
+   temporal dead zone while init() runs. Function declarations are hoisted and
+   are safe. If start-up code needs a const/let, define it ABOVE init(), or run
+   the call at the very end of the script (loadTheme() is deliberately called
+   as the last statement of the script for exactly this reason).
+ * When extracting the main script for a syntax check, select the script tag
+   that has no attributes (the head scripts have attributes).
+Start-up sequence: script runs top to bottom (defining everything, starting the
+Telegram poll loop if a token exists) -> init(): opens IndexedDB (macktrack_db),
+creates stores / seeds empty inventory rows, wires events, renders -> then
+startNetMonitor(), a delayed tgProcessPending(), the "just restored" toast
+check, and finally loadTheme().
+Global structure: pages are shown by showPage() / renderPage(); the generic tab handler is
+a click listener on every .tab-btn that has a data-tab attribute (buttons that
+only look like tabs, e.g. the size filter, have no data-tab and are ignored).
+Modals: openModal(id) / closeModal(id) toggle the class "open" on
+.modal-overlay. The app NEVER uses browser alert()/confirm() (blocked or ugly in
+Telegram's webview); use showToast() and askConfirm() instead.
+
+==============================================================================
+4. DATA MODEL
+==============================================================================
+IndexedDB database "macktrack_db", version 5. Stores (all created in initDB,
+only if missing, so upgrades never delete data):
+  sales             keyPath id (autoIncrement)
+  inventory         keyPath [product_name, quantity_type]  (compound key)
+  restock_history   keyPath id   (restocks AND bag-opens, see entry_type)
+  expenses          keyPath id
+  adjustments       keyPath id   (stock corrections, bag weight variances)
+  bankable_ledger   keyPath date (one snapshot per day)
+  day_close         keyPath date (a record here = that day is CLOSED/LOCKED)
+  activity_log      keyPath id
+Helpers: dbAdd, dbPut, dbGet, dbGetAll, dbDelete. dbPut('inventory') also rounds
+stock to 2 decimals (r2) and reads the previous value so alerts can compare.
+
+SALE record (one row per product line):
+  id, product_name, quantity_type ('loose' | '25kg' | '50kg'), quantity_value,
+  amount (UGX for the whole line, after discount), discount (per bag, max 3000,
+  not for loose), category ('Poultry'|'Pig'|'Other'), customer_name ('Walk-in'
+  when blank), date (YYYY-MM-DD, booking/sale date), ts (ISO),
+  payment_status: 'paid' | 'partial' | 'deposit' | 'unpaid'
+      paid     goods taken, fully paid
+      partial  goods TAKEN, part paid, balance still owed
+      unpaid   goods TAKEN, nothing paid (credit)
+      deposit  PRE-ORDER: goods NOT delivered yet, any amount paid (even 100%)
+  paid_amount, balance, 
+  payments: [ { amount, method: 'cash'|'mobile_money', date, ts } ]   <- SOURCE
+      OF TRUTH for how much was received, by which method, and WHEN.
+  payment_method: legacy field = method of the FIRST payment only. NEVER use it
+      for totals (it goes stale once a sale is split or settled later).
+  txn_id: shared by all lines of one multi-item sale (optional).
+  delivered_date: set when a pre-order is delivered (see 5.6). Optional; old
+      sales do not have it and fall back to date.
+RESTOCK_HISTORY: product_name, quantity_type, quantity_value, date, and for
+  bag opening entry_type:'bag_open' with actual_weight (kg added to loose).
+INVENTORY: product_name, quantity_type, current_stock (2 decimals).
+EXPENSE: description, amount, category (Banking, Salary, OtherPayment, Rent,
+  Utilities, ...; blank shows as "Other"), payment_method, date.
+localStorage keys (all prefixed macktrack_):
+  _theme (dark|oled|light)        _products_v1 (product list + prices)
+  _prices_v1 (price editor store) _low_stock_threshold
+  _low_stock_alerted:<product>|<type> and ...:out  (alert de-dup flags)
+  _tg_token, _tg_chat             Telegram bot token / owner chat id
+  _tg_update_offset               getUpdates offset
+  _tg_backup_msgid                id of the pinned backup message
+  _tg_msgs, _tg_pending           tracked Telegram messages / retry queue
+  _gist_token, _gist_id           GitHub Gist backup credentials / target
+  _pin_hash                       SHA-256 hash of the owner's 4 digit PIN
+  _bio_v1                         fingerprint (WebAuthn) credential id
+  _last_export, _exp_view, _rev_days, _rev_metric   small UI memories
+  _pre_restore_snapshot           safety copy taken before a restore
+sessionStorage: macktrack_just_restored (toast to show after the post-restore
+reload). Tokens live ONLY in localStorage on the device, never in this file.
+
+==============================================================================
+5. MONEY AND STOCK RULES  (read twice)
+==============================================================================
+5.1 THE FOUR SALE STATUSES (what they mean to the owner)
+  paid     Customer took the goods and paid everything.
+  partial  Customer took the goods, paid part, still OWES the balance.
+  unpaid   Customer took the goods on credit, owes everything.
+  deposit  PRE-ORDER. Goods are still in the store (or not yet available).
+           The customer may have paid 0..100%. Stock is NOT deducted. It is
+           NOT revenue and NOT a debt. In the UI it is labelled "Pre-order /
+           Deposit (goods NOT delivered yet)". A fully paid pre-order stays
+           'deposit' until "Deliver goods" is tapped.
+
+5.2 PAYMENTS (payments[] is the truth)
+  * Every payment is appended to sale.payments with its own method and date.
+    Never overwrite or "fix" an earlier payment entry.
+  * getSaleCashReceived(s) / getSaleMomoReceived(s): money received by method
+    (falls back to legacy fields only when payments[] is missing).
+  * saleMethodLabel(s): "Cash", "MoMo" or "Cash+MoMo" for display.
+  * receivedOn(s, date, method), cashReceivedOn(sales, date),
+    momoReceivedOn(sales, date), receivedInMonth(...), paymentDates(sales):
+    money counted on the day the PAYMENT arrived, not the sale's date. A
+    balance paid today on an old sale is today's cash/MoMo (bankable, Day
+    Close, ledger, chart "Money in", Telegram summary, monthly report).
+  * Day Close "Net bankable" = cash received that day minus cash expenses that
+    day. MoMo is tracked separately (a MoMo balance, with MoMo expenses).
+
+5.3 WHAT COUNTS AS REVENUE  (changed late; this is the current rule)
+  Revenue = goods that have LEFT the store, counted on the day they left.
+    isDelivered(s)   = payment_status !== 'deposit'
+    revenueDate(s)   = s.delivered_date || s.date
+    saleOwed(s)      = balance on goods ALREADY TAKEN (0 for paid and deposit)
+    preorderStats()  = { count, value, held (cash held), toReceive }
+  Dashboard: Total Revenue = sum of amount of delivered sales.
+             Paid Revenue  = cash + MoMo received on delivered sales.
+             Unpaid/Credit = sum of saleOwed on delivered sales.
+             Always Revenue = Paid + Unpaid.
+  A pre-order's money is CASH (it shows in cash/MoMo/bankable the day it comes
+  in) but it is a customer deposit, not revenue, until delivery. The pending
+  card on the dashboard says "deposits held X, not revenue until delivered" and
+  shows "to receive" (not "outstanding") because pre-order balances are not
+  debts. Customers with only a pre-order show a pre-order badge, not "Owes".
+  Chart "Sold", Day Close, Reports, monthly report, top products, in-app
+  Telegram answers and the Worker summaries ALL use these helpers. If you add a
+  new total, use them too.
+
+5.4 SPLIT PAYMENT UI (sale form)
+  Per item: Payment Status, optional "Amount Paid Now" (partial/deposit), and a
+  "Paid with" choice: Cash | MoMo | Split. Cash/MoMo apply the one amount (no
+  retyping). Split shows two boxes; typing one auto-fills the other with the
+  remainder so they always add up. Cash/MoMo carry over to the next cart item,
+  Split resets to Cash. currentItemFields() validates: cash + momo must equal
+  the amount paid, paid cannot exceed the item total.
+
+5.5 MULTI-ITEM SALE (cart)
+  One customer + one date, many product lines. EACH item keeps its OWN payment
+  (one paid, one on credit, one split, one pre-order...). Items are written as
+  separate sale rows sharing a txn_id. Stock is checked for ALL items together
+  BEFORE anything is written (deposit items are excluded: they need no stock).
+  If any line is short, nothing is saved. Single-item sales have no txn_id.
+
+5.6 PRE-ORDERS AND DELIVERY
+  * Record with status "Pre-order / Deposit". In the sale form, if a quantity
+    exceeds stock a red box appears with one tap "Record as a pre-order".
+    Tip shown: sell what you have as one item, add the rest as a pre-order item.
+  * Settle screen (openPaymentModal / submitPayment) for a deposit:
+      balance > 0: "Add payment (still to deliver)", "Mark fully paid (still to
+                   deliver)" - both KEEP status 'deposit' and never touch stock;
+                   "Deliver goods now + pay balance".
+      balance = 0: only "Deliver goods now".
+  * Delivering ('collect'): checks stock is available, deducts stock, status
+    becomes 'paid' (or 'partial' if a balance remains), stamps
+    delivered_date = today. THAT is the moment it becomes revenue.
+  * Delivery is all-or-nothing per sale line (no partial delivery of a line).
+
+5.7 SETTLING BALANCES (submitPayment rules)
+  Payment is dated today; blocked if today is a closed day. Never exceeds the
+  balance. "Mark fully paid" must equal the full balance. "Partial" must be > 0.
+  Payments are only ever appended. Non-deposit: partial -> 'partial'/'paid'.
+
+5.8 STOCK
+  * Non-deposit sale: stock deducted when the sale is saved. Deposit: at
+    delivery only. Deleting a non-deposit sale gives the stock back.
+  * Stock is stored to 2 decimals (r2). Never compare raw floats for stock.
+  * Loose kg is its own inventory row per product (quantity_type 'loose').
+  * Restock screen adds to bag or loose rows and writes restock_history.
+  * Stock adjustments / audits are logged in adjustments (and activity_log).
+
+5.9 BAG OPENING (bag -> loose kg)
+  performBagOpen(product, bagType, actualWeight, date): -1 bag, + actual kg to
+  loose, variance (actual minus 25/50) logged as an adjustment, a restock_history
+  row with entry_type 'bag_open' is written so it can be undone. Available from
+  the Inventory screen AND inline in the sale form: when loose kg is short a
+  panel "Open a bag now" appears and keeps everything typed in the sale.
+
+5.10 GUIDED UNDO of a restock / bag-open (planUndo / executeUndo)
+  Old behaviour clamped stock at 0 and created phantom stock. Now: if part of
+  the undone stock was already sold, the app shows the sales that used it
+  (newest first, same product and size, on/after the record date, never
+  pre-orders, locked-day sales greyed out) and the owner must undo enough of
+  them to cover the shortfall. Undo + those sales are removed together; stock
+  can never go negative. PIN required to start.
+
+5.11 DAY CLOSE AND LOCKS
+  A row in day_close means that date is LOCKED: sales, expenses, restocks,
+  adjustments, bag-open, edits dated that day, and payments (dated today) are
+  refused. Day Close shows cash received, MoMo received, credit given, expenses,
+  net bankable; saved as a snapshot (day_close + bankable_ledger).
+
+5.12 PRICES
+  Price list per product per size (loose is per kg). Sale form auto-fills the
+  amount from price x qty minus discount (max 3000 per bag, none for loose); the
+  amount can be overridden. Editing prices and the product list is protected by
+  fingerprint or the owner's PIN (price passkey fallback until a PIN is set).
+  Product list + prices are saved in localStorage AND included in every backup.
+
+5.13 CUSTOMERS
+  'Walk-in' is the default name and is excluded from customer lists and debtor
+  lists (nobody to chase). Sales > By Customer: searchable list (debtors first),
+  tap for full history grouped by txn_id with cash/MoMo, balances and a Settle
+  button. Telegram summary lists "Who owes you" oldest first (delivered goods).
+
+5.14 EXPENSES
+  Categories as in the form. Expenses page: By date or By category (blocks with
+  totals, share %, bar), category chips with totals, All time / This month.
+  Cash vs MoMo expenses matter for bankable and MoMo balance.
+
+5.15 LOW-STOCK ALERTS (Telegram)
+  checkLowStockAlert(item, prev) runs from dbPut('inventory'). It alerts ONLY
+  when an item that really had stock drops past the owner's limit (default 3,
+  editable in Sync settings), once per dip, plus once when it hits zero; flags
+  reset after a restock. New rows, rows already at 0, and bulk system resets
+  (_stockAlertsMuted) never alert. (A past bug sent "OUT OF STOCK" for every
+  item at set-up.)
+
+==============================================================================
+6. WHAT EVERY DASHBOARD / REPORT NUMBER MEANS
+==============================================================================
+ Total Revenue   delivered goods value, all time (5.3). Tap: list.
+ Paid Revenue    money received on delivered goods (cash + MoMo). Tap: list.
+ Unpaid/Credit   balances owed on goods already taken. Tap: list by customer.
+ Pending card    pre-orders to deliver + part-paid balances; deposits held.
+ Bankable cash   all cash received minus all cash expenses (cash by payment).
+ MoMo balance    MoMo received minus MoMo expenses. Tap: Cash / MoMo drilldowns
+                 show each sale's PORTION in that method.
+ Sales per day   chart, 7/14/30 days. "Sold" = delivered goods on the day they
+                 left; "Money in" = cash+MoMo that arrived that day (deposits and
+                 balances included). Tap a bar for the day detail and "Open
+                 day". Pre-orders booked that day are noted but not counted.
+ Top products    delivered goods by product for the same period (or all time).
+ Reports         summary cards (revenue, paid, unpaid, deposits held, to
+                 receive, cash/MoMo, expenses), monthly report (by month of
+                 delivery; cash/MoMo by month of payment), product report,
+                 adjustments, prices.
+ Day breakdown   a day's delivered sales plus a section "pre-order deposits and
+                 balances collected" for money that arrived that day on other
+                 sales.
+Helpers: fmt() "UGX 1,234,000" (full), fmtShort() (also full digits despite
+the name), fmtK() compact "1.2M"/"98k" for chart labels, niceMax() tidy axis.
+
+==============================================================================
+7. TELEGRAM INTEGRATION (all in this file; no server needed)
+==============================================================================
+Config: bot token and owner chat id are typed in Sync > Telegram and stored in
+localStorage. Inside the Mini App the chat id is auto-detected from
+Telegram.WebApp.initDataUnsafe. Never hard-code them.
+7.1 OUTBOUND NOTIFICATIONS: tgSend(text) sends HTML parse_mode messages and
+  RETURNS the message_id. tgFmt(label, lines) builds a message. All free text
+  must go through escHtml() (a name containing & or < makes Telegram reject the
+  whole message). Sale and payment messages use tgSendTracked(text, saleIds,
+  kind) which records the message id in macktrack_tg_msgs.
+7.2 DELETING A SALE DELETES ITS MESSAGE: tgRetractForSale(sale) (called from
+  doDelete and the guided undo). One message per sale: deleted via
+  deleteMessage. Multi-item sale: removing one line edits the message (line
+  struck through); removing the last line deletes it. Bots may delete only
+  messages younger than 48 h: older ones are edited to "DELETED IN APP" with the
+  text struck through. Jobs wait in macktrack_tg_pending and are retried when
+  back online / at start-up (tgProcessPending). Sales made before this feature
+  existed have no recorded message id and cannot be removed.
+7.3 INBOUND Q&A (long polling, only while the app is OPEN): tgPollLoop ->
+  deleteWebhook (a webhook and polling are mutually exclusive) -> getUpdates
+  (timeout 25 s) -> tgAnswer(text, freshExportAllData). Only the owner's chat is
+  answered. A message is marked read (offset advanced) ONLY AFTER it was
+  answered; it waits for the database to be ready (messages queued while the
+  app was closed arrive the instant it opens, before init has finished: a past
+  bug lost them). 3 failures skip a poison message. Polling stops when the page
+  is hidden and resumes when visible. Commands: help, sales today / yesterday /
+  this week / this month / YYYY-MM-DD, top seller (best/higher), stock
+  (inventory), expenses (today/week/month). Replies follow the revenue rules
+  (delivered goods only, plus a pre-order note).
+7.4 BACKUP TO TELEGRAM: tgBackupNow() sends the full export as a document the
+  first time and PINS it; afterwards it EDITS that same message with
+  editMessageMedia (always one up-to-date file; message id in
+  macktrack_tg_backup_msgid). If the old message can no longer be edited the id
+  is forgotten and a new one is sent. The Worker reads this pinned message, so
+  do not pin other messages in the bot chat.
+7.5 triggerSync() is called after every data change; it debounces 2 s then
+  runs the Telegram backup and (if a token exists) the Gist backup. Offline:
+  it fails quietly; the connection pill triggers a sync on reconnect.
+7.6 MINI APP: SDK ready(), expand(), disableVerticalSwipes, header/background
+  colours follow the theme (OLED = pure black), enableClosingConfirmation.
+  Telegram's webview may block blob downloads: that is why the backup file has
+  Share and Copy-as-text fallbacks.
+
+==============================================================================
+8. CLOUDFLARE WORKER  (macktrack-summaries.js, READ-ONLY)
+==============================================================================
+ * Scheduled by ONE cron trigger "0 17 * * *" (17:00 UTC = 20:00 Uganda).
+   Every run sends the DAILY summary; on Sundays also WEEKLY; on the last day
+   of the month also MONTHLY.
+ * Reads the pinned backup document via getChat -> getFile (no GitHub token).
+ * Variables: BOT_TOKEN (secret), OWNER_CHAT_ID, TEST_KEY (secret, enables
+   /run), LOW_STOCK (optional, default 3).
+ * Manual trigger: GET <worker-url>/run?type=daily|weekly|monthly&key=TEST_KEY
+ * Contents: delivered sales and revenue (5.3), cash/MoMo RECEIVED by payment
+   date, per-product tally, top seller, expenses, net bankable, pre-order line
+   (deposits held / to receive), owed to you, "Who owes you" (oldest first,
+   delivered goods only, no Walk-in), low stock, day closed or not, "Data as
+   of" freshness. Sends a reply keyboard whose buttons are texts the in-app Q&A
+   understands.
+ * It never writes data and has no webhook, so it never conflicts with the app.
+ * Dashboard notes: create it as a Worker (Hello World template), NOT the
+   static-files uploader; add variables under Settings > Variables and
+   Secrets; add the cron under Triggers. The Cloudflare "Observability pricing"
+   and "update Wrangler" emails do not matter for this tiny dashboard-edited
+   Worker on the free plan.
+ * Keep the revenue/payment logic here in step with the app (same helpers).
+
+==============================================================================
+9. BACKUP, RESTORE, MOVING TO ANOTHER MACHINE
+==============================================================================
+ exportAllData() = { app:'MackTrack', format:2, sales, inventory, restocks,
+   expenses, adjustments, bankable, dayClose, actLog, settings, exportedAt }.
+   settings = product list + prices + low-stock level. It deliberately EXCLUDES
+   Telegram/GitHub tokens, the PIN hash and the fingerprint credential.
+ Three copies: (a) GitHub Gist (private, auto after each change, needs a
+   classic token with the gist scope), (b) pinned Telegram document, (c) the
+   owner's own JSON file (Sync > Backup file: Save to device, Share, Copy as
+   text; restore from file or pasted text).
+ ALL restores go through safeRestore(data, label):
+   sanitizeBackup (validate EVERYTHING first: dates, statuses, methods, numbers,
+   ids, settings; reject on any doubt, nothing is touched) -> compare counts with
+   the device and warn loudly if the backup has FEWER records -> askConfirm ->
+   safety copy (macktrack_pre_restore_snapshot + in memory) -> importRows
+   (clear + add each store) -> on any failure roll back -> if settings were in
+   the file, apply them and reload (products/prices load once at start-up).
+ Gist restore needs the Gist ID. The id is also kept in localStorage but a
+   browser wipe loses it, so the sync screen has "Lost everything" with a box to
+   paste the Gist ID from gist.github.com.
+ Cash/MoMo and stock after a restore are recomputed from the restored rows.
+ To continue on another machine: open the app URL (or this file from disk), Sync
+ > Restore from a backup file. Re-enter tokens and set a PIN there.
+
+==============================================================================
+10. SECURITY MODEL (be honest about its limits)
+==============================================================================
+ * Public repo: no secrets in the file. Tokens only in localStorage.
+ * PIN: 4 digits, stored as SHA-256 of "macktrack-pin:" + pin. verifyEnteredCode
+   (code '__PIN__'). Until the owner sets a PIN a factory default still works so
+   nobody is locked out; Sync > Security PIN replaces it. The PIN guards delete,
+   adjust, undo/revert and the activity log, and also the price editor (the old
+   text passkey works only until a PIN is set). Full SYSTEM RESET is
+   fingerprint-only ('__LOCKED__' code; no code is stored in the file).
+   A 4-digit PIN only stops casual access, not a determined person holding the
+   unlocked phone. There is no app lock screen on purpose (no recovery path).
+ * XSS: esc() (HTML + quotes) for template text, jsArg() for values placed in
+   inline onclick="fn(...)" handlers, escHtml() for Telegram HTML. textContent
+   sinks and CSV must NOT be HTML-escaped. csvCell() quotes cells and defuses a
+   leading = + - @ (spreadsheet formula injection).
+ * sanitizeBackup is the gate for imported data (it also protects against a
+   tampered Gist). Dates are validated because they are placed in handlers.
+ * No Content-Security-Policy: the app relies on inline handlers.
+ * Telegram bot answers only the configured owner chat.
+
+==============================================================================
+11. UI CONVENTIONS, THEMES, FORMATTING
+==============================================================================
+ * All colours come from CSS custom properties (declared with two leading dashes
+   in the stylesheet): bg, bg2, bg3, border, border2, text, text2, text3, amber,
+   green, red, blue and their glow variants. Never hard-code colours that must
+   change per theme.
+ * Three themes on the html element: default Dark, class "oled" (true #000
+   background for OLED screens, cards slightly lighter), class "light". The top
+   bar button cycles Dark -> OLED -> Light and remembers the choice
+   (macktrack_theme). THEMES{} holds icon/name/meta colour; applyTheme() also
+   sets meta theme-color and the Telegram header colours.
+ * Components: .chip / .chip-row (scrollable pills), .pm-btn (Cash/MoMo/Split),
+   .badge-*, .rc-* (the sales-per-day chart), .stat-card, .data-row, modals.
+ * Header must never overflow at 360 px: theme button is icon-only; pills are
+   nowrap. Check after any header change.
+ * Text-transform uppercase is used on labels: in tests compare lowercased.
+ * Fonts are monospace/display via Google Fonts with fallbacks (offline safe).
+ * showToast(msg, type) for feedback; askConfirm(html, okText, danger) for
+   confirmations; no alert()/confirm().
+ * Chart design rules (owner asked for "intuitive and readable"): compact
+   labels (fmtK), tidy axis (niceMax), zero days draw a flat tick not a bar,
+   today highlighted, weekday letter + date, month name where it changes, tap a
+   bar for details, 7/14/30 days, Sold vs Money in, summary boxes with change vs
+   the previous period, full product names in the top-products list.
+
+==============================================================================
+12. NAVIGATION, SWIPES, CONNECTION PILL
+==============================================================================
+ * Pages: dashboard, sales, inventory, expenses, reports (bottom nav).
+   Sales tabs: all, unpaid, today, pending, date, customer. Reports tabs:
+   rep-summary, rep-products, rep-adjustments, rep-prices (and others).
+ * Swipe: a horizontal swipe changes TAB first on Sales and Reports; at the
+   first/last tab it carries on to the previous/next PAGE. One swipe = one
+   action (e._tabSwiped). Swipes that start on anything scrolling sideways
+   (30-day chart, chip rows, tab bar) or on input/select/textarea are ignored
+   (startsOnScroller). The active Sales tab is read from the DOM.
+ * Connection pill (top right): checkConnection() asks navigator.onLine and
+   then probes gstatic / telegram / github (no-cors, unique query, 6 s timeout).
+   Any answer = Online (green, beeping dot); none = Offline (red); every 20 s
+   while visible and on online/offline events. Offline -> Online triggers a
+   backup and finishes queued Telegram clean-up.
+
+==============================================================================
+13. TESTING PLAYBOOK  (mandatory before every delivery)
+==============================================================================
+Tools in the sandbox: node, python3 with playwright and Chromium. No internet
+inside tests (fonts, Telegram SDK and the connection probes fail: expected, so
+ignore console "Failed to load resource" noise; the pill then shows Offline).
+STEP A  node syntax check (its check option) on the main script (extract the script tag WITHOUT
+        attributes). Catches syntax only.
+STEP B  Load the REAL file in Chromium and fail on any page error:
+          browser = await p.chromium.launch()
+          ctx = await browser.new_context(viewport={'width':390,'height':844},
+                  is_mobile=True, has_touch=True)
+          page.on('pageerror', handler)      # THE important line
+          await page.goto('file:///path/index.html')
+        Then wait for init to finish (e.g. wait until #revenueChart has 14
+        .rc-col). file:// works for IndexedDB and localStorage.
+STEP C  Click through flows like the owner: theme button x3 + reload, bottom
+        nav, every tab, + Add Sale (cash, MoMo, split, multi-item, pre-order,
+        loose with bag opening), settle balance, deliver pre-order, expenses and
+        category chips, customer tab, reports tabs, chart taps/periods, backup
+        export then wipe then restore (use page.expect_navigation, the restore
+        reloads), delete a sale with the PIN keypad (#delNumpad buttons), guided
+        undo, all modals opening.
+STEP D  Swipes: dispatch Touch/TouchEvent on an element INSIDE page content (a
+        real thumb), not on #mainContent itself; test the 30-day chart and chip
+        rows do not change page.
+STEP E  Telegram and GitHub: simulate with ctx.route('**/api.telegram.org/**')
+        and ('**/api.github.com/**'). Check: deleteWebhook then getUpdates on
+        start, an incoming message gets answered, sendMessage on sale,
+        sendDocument + pinChatMessage (first backup) / editMessageMedia
+        (later), deleteMessage when a sale is deleted, Gist write.
+STEP F  Take screenshots (device_scale_factor=2) and LOOK at them (OLED theme,
+        360/390/430 px): overlaps, clipping, header overflow, wrapped labels.
+        Several real layout bugs were only visible this way.
+STEP G  Money scenarios must reconcile: Revenue = Paid + Owed; cash/MoMo
+        by payment date; stock before/after; pre-order -> delivery.
+Tips: seed data with the app's own functions inside page.evaluate (dbAdd,
+dbPut). Locator trap: text "+ Add" matches several hidden buttons, scope it
+(#page-expenses >> text=+ Add). Async renders need a short wait after clicks.
+CSS uppercase affects inner_text: compare lowercase. Isolated unit tests that
+extract single functions are fine for math but NEVER replace steps B-C.
+Edit technique: use exact-match replacements that assert the match count is 1
+(a banner comment "PRICE LIST" also prefixes "PRICE LIST EDITOR" and once
+matched twice and silently did nothing). Re-run everything after the last edit.
+
+==============================================================================
+13b. REFERENCE SMOKE TEST (copy everything between the markers into a .py file)
+==============================================================================
+The larger test suites written during the chat were lost when the sandbox was
+reset between turns (files in /tmp do NOT survive; even the working folder was
+wiped more than once). This compact script is the baseline: it passed 18/18 on
+the final version. Extend it for every new feature and save copies somewhere
+durable (the deliverables folder). Run it with
+python3 macktrack_smoke_test.py /path/to/index.html and also LOOK at screenshots.
+======= begin macktrack_smoke_test.py =======
+   # macktrack_smoke_test.py   run:  python3 macktrack_smoke_test.py /path/to/index.html
+   import asyncio, json, sys
+   from playwright.async_api import async_playwright
+   URL = 'file://' + (sys.argv[1] if len(sys.argv) > 1 else '/mnt/user-data/outputs/index.html')
+   errors, results = [], []
+
+   def ok(name, cond, extra=''):
+       results.append(bool(cond))
+       print(('  ok   ' if cond else '  FAIL ') + name + ('' if cond else '   ' + str(extra)[:200]))
+
+   async def swipe(page, selector, dx):          # a real thumb: starts INSIDE page content
+       await page.evaluate("""([sel, dx]) => { const el = document.querySelector(sel);
+           const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 60);
+           const t = px => new Touch({identifier: 1, target: el, clientX: px, clientY: y});
+           el.dispatchEvent(new TouchEvent('touchstart', {touches: [t(x)], changedTouches: [t(x)], bubbles: true}));
+           el.dispatchEvent(new TouchEvent('touchend', {touches: [], changedTouches: [t(x + dx)], bubbles: true})); }""", [selector, dx])
+       await page.wait_for_timeout(250)
+
+   async def main():
+       async with async_playwright() as p:
+           browser = await p.chromium.launch()
+           ctx = await browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+           page = await ctx.new_page()
+           page.on('pageerror', lambda e: errors.append((getattr(e, 'stack', None) or str(e))[:300]))
+           await page.goto(URL)
+           try:
+               await page.wait_for_function("document.querySelectorAll('#revenueChart .rc-col').length === 14", timeout=8000)
+               started = True
+           except Exception:
+               started = False
+           ok('1 app started (init ran, chart drawn)', started)
+           ok('1 no JavaScript errors while loading', not errors, errors)
+           txt = lambda i: page.evaluate("(i) => document.getElementById(i).textContent.trim()", i)
+           page_id = lambda: page.evaluate("document.querySelector('.page.active').id")
+
+           cls = lambda: page.evaluate("document.documentElement.className")
+           await page.click('#themeToggle'); a = await cls()
+           await page.click('#themeToggle'); b = await cls()
+           await page.click('#themeToggle'); c = await cls()
+           ok('2 theme cycles Dark > OLED > Light > Dark', 'oled' in a and 'light' in b and 'oled' not in c and 'light' not in c, (a, b, c))
+           await page.click('#themeToggle'); await page.reload()
+           await page.wait_for_function("document.querySelectorAll('#revenueChart .rc-col').length === 14")
+           ok('2 OLED is remembered after reload', 'oled' in await cls())
+           await page.evaluate("applyTheme('dark', true)")
+
+           for pg in ['sales', 'inventory', 'expenses', 'reports', 'dashboard']:
+               await page.click('.nav-item[data-page="%s"]' % pg)
+               ok('3 nav ' + pg, await page_id() == 'page-' + pg)
+           await swipe(page, '#page-dashboard .card', -120)
+           ok('4 swipe left: dashboard > sales', await page_id() == 'page-sales')
+           await swipe(page, '#page-sales', 120)
+           ok('4 swipe right: back to dashboard (first tab so page changes)', await page_id() == 'page-dashboard')
+
+           prod = await page.evaluate("PRODUCTS[0]")
+           await page.evaluate("async (p) => { await dbPut('inventory', {product_name: p, quantity_type: '25kg', current_stock: 10}); }", prod)
+           await page.click('.nav-item[data-page="sales"]'); await page.click('text=+ Add Sale')
+           await page.select_option('#saleProduct', prod); await page.select_option('#saleQtyType', '25kg')
+           await page.fill('#saleQty', '2'); await page.dispatch_event('#saleQty', 'input'); await page.fill('#saleCustomer', 'Test')
+           await page.click('.pm-btn[data-m="momo"]'); await page.click('#saleSubmitBtn'); await page.wait_for_timeout(500)
+           sales = await page.evaluate("dbGetAll('sales')")
+           stock = await page.evaluate("(async p => (await dbGet('inventory', [p, '25kg'])).current_stock)(%s)" % json.dumps(prod))
+           ok('5 sale saved, paid by MoMo, stock 10 > 8',
+              len(sales) == 1 and sales[0]['payments'][0]['method'] == 'mobile_money' and stock == 8, (sales, stock))
+
+           await page.click('.nav-item[data-page="dashboard"]'); await page.wait_for_timeout(300)
+           rev0 = await txt('statRevenue')
+           await page.evaluate("""async (p) => { await dbAdd('sales', {product_name: p, quantity_type: '25kg', quantity_value: 5, amount: 690000,
+               paid_amount: 100000, balance: 590000, payment_status: 'deposit', payment_method: 'cash',
+               payments: [{amount: 100000, method: 'cash', date: today()}], date: today(), customer_name: 'Maria', category: 'Poultry'}); }""", prod)
+           await page.evaluate("renderDashboard()"); await page.wait_for_timeout(300)
+           ok('6 a pre-order (100k paid of 690k) is NOT revenue', await txt('statRevenue') == rev0, (rev0, await txt('statRevenue')))
+           await page.evaluate("async (p) => { await dbPut('inventory', {product_name: p, quantity_type: '25kg', current_stock: 30}); }", prod)
+           sid = (await page.evaluate("dbGetAll('sales')"))[-1]['id']
+           await page.evaluate("(id) => openPaymentModal(id, 'deposit', 'cash')", sid); await page.wait_for_timeout(250)
+           await page.evaluate("document.getElementById('paymentAction').value = 'collect'; document.getElementById('paymentAmountNow').value = '590000'")
+           await page.evaluate("submitPayment()"); await page.wait_for_timeout(500)
+           await page.evaluate("renderDashboard()"); await page.wait_for_timeout(300)
+           ok('6 after delivery the 690,000 becomes revenue; Paid + Unpaid = Revenue', await txt('statRevenue') != rev0 and await txt('statUnpaid') == 'UGX 0',
+              (await txt('statRevenue'), await txt('statPaid'), await txt('statUnpaid')))
+
+           await page.evaluate("async () => { await dbAdd('expenses', {description: 'Rent', amount: 400000, category: 'Rent', payment_method: 'cash', date: today()}); }")
+           await page.click('.nav-item[data-page="expenses"]'); await page.evaluate("renderExpenses()")
+           await page.click('#expControls >> text=By category'); await page.wait_for_timeout(250)
+           ok('7 expenses grouped by category', 'UGX 400,000' in await page.inner_text('#expensesList'))
+           for t in ['rep-summary', 'rep-products', 'rep-adjustments', 'rep-prices']:
+               await page.click('.nav-item[data-page="reports"]'); await page.click('[data-tab="%s"]' % t); await page.wait_for_timeout(150)
+           ok('8 report tabs open', not errors, errors)
+
+           data = await page.evaluate("(async () => (await buildBackupFile()).json)()")
+           n = len(json.loads(data)['sales'])
+           await page.evaluate("async () => { for (const s of await dbGetAll('sales')) await dbDelete('sales', s.id); }")
+           await page.evaluate("(j) => { window.__r = safeRestore(JSON.parse(j), 'smoke test'); }", data)
+           await page.wait_for_selector('#askModal.open')
+           async with page.expect_navigation():            # restore reloads the page
+               await page.click('#askOk')
+           await page.wait_for_function("document.querySelectorAll('#revenueChart .rc-col').length === 14")
+           ok('9 backup > wipe > restore brings every sale back', len(await page.evaluate("dbGetAll('sales')")) == n, n)
+           ok('10 NO JavaScript errors in the whole run', not errors, errors)
+           print('\nRESULT: %d/%d passed' % (sum(results), len(results)))
+           await browser.close()
+           sys.exit(0 if all(results) else 1)
+
+   asyncio.run(main())
+======= end macktrack_smoke_test.py =======
+
+==============================================================================
+14. BUGS THAT ALREADY HAPPENED (do not re-introduce)
+==============================================================================
+  1 Start-up crash: loadTheme() called before const THEMES existed. Whole app
+    dead. Fix: call it as the last statement. Lesson: golden rule 1.
+  2 Reports threw on every render: keypad container id 'resNumpad' did not
+    exist (the element is 'resetNumpad'). buildNumpad now tolerates a missing
+    container.
+  3 Size-filter buttons (class tab-btn, no data-tab) hit the generic tab
+    handler and threw. Handler now ignores buttons without data-tab/.tabs.
+  4 Theme choice was never restored (loadTheme was never called).
+  5 Telegram messages sent while the app was closed were lost (answered before
+    the DB opened, then marked read).
+  6 Swipe fired both tab change and page change; swipes hijacked the scrolling
+    chart/chip rows; By Customer tab left the swipe logic confused.
+  7 Sales "All" tab returned before applying the Loose/25kg/50kg filter.
+  8 Cash/MoMo used the first payment's method: split payments, part payments and
+    later balance settlements were mis-counted and missing from lists. Also cash
+    was dated by sale date instead of payment date.
+  9 submitPayment: overpayment accepted; "full" with a blank amount rewrote an
+    older payment (or crashed); a deposit turned partial/paid without deducting
+    stock.
+ 10 today() used toISOString (UTC): wrong date between 00:00 and 03:00 Uganda.
+ 11 Float stock (5.3 - 1.1 = 4.199999) blocked selling the last 4.2 kg.
+ 12 Backups did not contain the product list and prices.
+ 13 Restore cleared stores before validating and could replace newer data.
+ 14 Typed names/descriptions were put into innerHTML unescaped (XSS); CSV did
+    not quote; Telegram HTML broke on & and <.
+ 15 Tokens, chat id, default PIN, price passkey and the reset code were written
+    in this public file.
+ 16 "OUT OF STOCK" Telegram alert for every item whenever empty inventory rows
+    were created (set-up, new product, reset).
+ 17 Undoing a bag-open/restock after some was sold clamped stock to 0 and made
+    phantom stock.
+ 18 Pre-orders inflated Total Revenue and "Sold"; Paid/Unpaid cards ignored
+    part payments and pre-orders so cards did not add up. Fixed by 5.3.
+ 19 A fully paid deposit was forced to 'paid', which then demanded stock the
+    customer was waiting for.
+ 20 Chart: labels printed full digits (fmtShort is NOT short), empty days looked
+    like small bars, grey bars invisible on OLED, product names abbreviated so
+    three products all showed as "Broiler".
+ 21 Header overflowed at 360 px (big theme button pushed Sync off screen).
+ 22 Deleting a sale did not back up; deleted sales left their Telegram message.
+ 23 A multi-item cart that shared one payment could not represent "one paid,
+    one on credit, one split"; payment is now per item.
+ 24 Backup restore on a wiped phone failed because the Gist id lived only in
+    localStorage (now a manual Gist-id restore exists).
+ 25 Webhook (Cloudflare) and in-app polling cannot coexist; polling calls
+    deleteWebhook on start.
+
+==============================================================================
+15. KNOWN LIMITATIONS, DORMANT FEATURES, IDEAS
+==============================================================================
+ * stockAlertBanner (dashboard) has an old HTML typo (missing closing quote in
+   its id), so the stock-discrepancy banner / runConsistencyCheck has NEVER
+   shown. It was left OFF on purpose: enabling it could suddenly flag old
+   differences in live data. If asked to enable, first review the check for
+   false positives (initial stock, audits, undone bag-opens, pre-orders).
+ * Q&A and Telegram clean-up only run while the app is open (no server).
+ * Delivery of a pre-order line is all-or-nothing.
+ * Telegram cannot delete messages older than 48 h (they are struck through).
+ * A backup of a Gist needs a classic GitHub token with the gist scope.
+ * The service worker file (sw.js) is outside this file and unreviewed.
+ * Ideas the owner liked or may want next: cost price per product/size with
+   profit and stock value (average cost, not FIFO); "days of stock left" and
+   reorder hints in the Telegram summary; WhatsApp (wa.me) receipt and balance
+   reminder buttons; customer advance/credit balance applied to later sales;
+   custom expense categories ("+ New category"); optional app lock with a
+   recovery path; undoing deleted expenses in Telegram too.
+
+==============================================================================
+16. OWNER AND WORKING-STYLE NOTES
+==============================================================================
+ * Small-business owner in Uganda who builds custom digital tools for the
+   business; works alone; prefers plain language, short step-by-step guidance,
+   and things that just work on a phone.
+ * Prefers simple, direct setups over extra infrastructure (accepted Cloudflare
+   only for the scheduled summaries, which truly need an always-on scheduler).
+ * Wants everything TESTED before delivery (setups failed to connect before).
+   When something is reported broken and the owner says "fix everything, no
+   questions", do a full audit and test run, then report plainly.
+ * Lost data once when Android Chrome cleared site storage: data safety, backups
+   and restore are top priorities. Never risk live data.
+ * Uses an OLED phone: true black theme matters. Values readability and
+   intuitive charts. Likes honest explanations of what changed and why.
+ * Cross-checks suggestions from other AI helpers: ground every answer in the
+   actual code and run it.
+ * Accounting view (explicitly stated): money for undelivered goods is NOT
+   revenue; goods still in stock are not sold.
+
+==============================================================================
+17. FUNCTION INDEX BY AREA  (search for the name)
+==============================================================================
+ Start-up / pages     init initDB seedIfEmpty showPage renderPage openModal
+                      closeModal showToast askConfirm setWeatherScene
+ Database             dbAdd dbPut dbGet dbGetAll dbDelete r2 localISODate
+ Formatting           fmt fmtShort fmtK niceMax niceDay esc escHtml jsArg csvCell
+ Money helpers        isDelivered revenueDate saleOwed preorderStats
+                      getSaleCashReceived getSaleMomoReceived receivedOn
+                      receivedInMonth cashReceivedOn momoReceivedOn paymentDates
+                      saleMethodsUsed saleMethodLabel
+ Sale form            openSaleModal updateSalePrice currentItemFields itemPaidNow
+                      setPayMode onSplitInput onSaleStatusChange updateSplitHint
+                      addCartItem removeCartItem renderSaleCart submitSale
+                      makePreorder updateLooseBox toggleSaleBagPanel
+                      refreshSaleBagPanel submitSaleBagOpen
+ Settling / delete    openPaymentModal updatePaymentHint submitPayment
+                      openDeleteModal doDelete
+ Bag open / undo      performBagOpen submitBagOpen openBagOpenModal planUndo
+                      executeUndo startUndo renderUndoPlan confirmUndoPlan
+                      openRevertModal revertRestock revertBagOpen finishUndo
+ Inventory / restock  renderInventory submitRestock submitAdjust submitAudit
+                      rebuildRestockModal checkLowStockAlert saveLowStockThreshold
+ Sales lists          renderSales _saleRow setSalesQtyFilter renderCustomerPanel
+                      openCustomerHistory
+ Expenses             renderExpenses _expenseRow setExpView setExpPeriod
+                      setExpCat submitExpense
+ Dashboard / charts   renderDashboard updatePendingCard openDashDrill
+                      renderDashChart buildDayBuckets renderTopProducts
+                      setRevDays setRevMetric selectRevDay setProdScope
+ Reports / days       renderReports renderMonthlySummary renderProductReport
+                      renderAdjustments renderPrepayReport openDayClose
+                      confirmDayClose openDayBreakdown saveDailyBankable
+                      openBankableLedger
+ Prices / products    getUnitPrice loadPrices savePrices loadProductList
+                      saveProductList renderPriceEditor checkPricePasskey
+ Security             buildNumpad resetPasskey verifyEnteredCode sha256Hex
+                      setAppPin updatePinStatus setupBiometric verifyBiometric
+ Telegram             tgSend tgSendTracked tgFmt tgTrack tgRetractForSale
+                      tgProcessPending tgStruck tgAnswer tgPollLoop tgPollOnce
+                      tgStopPolling tgBackupNow triggerTgBackup saveTgConfig
+                      testTelegram
+ Backup / restore     exportAllData buildBackupFile exportToDevice shareBackupFile
+                      copyBackupText sanitizeBackup importRows safeRestore
+                      restoreFromFile restoreFromPastedText gistSyncNow
+                      gistRestore restoreFromGistId applyBackupSettings
+                      triggerSync openSyncModal
+ Theme / network      applyTheme toggleTheme loadTheme checkConnection setNetState
+                      startNetMonitor
+
+==============================================================================
+18. WHAT WAS BUILT, IN ORDER (chronological summary of the chat)
+==============================================================================
+  1 Existing offline PWA (sales, stock, expenses, reports, price list, bag
+    opening, day close, Gist backup, Telegram log, fingerprint/PIN gates).
+  2 Telegram Mini App support; bot menu button opens the Pages URL.
+  3 Automatic backup to Telegram (pinned, edited in place) next to the Gist;
+    restore by Gist ID; reads from pinned file.
+  4 Telegram Q&A: first as a Cloudflare webhook bot, then replaced by in-app
+    long polling (no server). Cloudflare kept only for scheduled summaries.
+  5 Scheduled daily/weekly/monthly Telegram summaries (Worker), reply keyboard,
+    manual /run endpoint, debtors list, low stock, instant low-stock alerts.
+  6 Customer payment history + search; split payment fix; multi-item sales with
+    per-item payment; MoMo/Cash drill-downs fixed.
+  7 Security/math audit and fixes (section 14 items 8-15).
+  8 Cash / MoMo / Split one-tap payment UI; open a bag from inside a loose sale.
+  9 Backup file export/restore (+ settings, copy/share/paste), PIN replaces the
+    public codes, price editor tied to PIN.
+ 10 Real connection pill; pre-orders and delivery; guided undo; All-tab filter.
+ 11 Telegram clean-up of deleted sales; low-stock alert flood fixed.
+ 12 Expenses by category; OLED deep-black theme; chart and top-products redesign.
+ 13 Start-up crash fix, end-to-end browser testing adopted, swipe/header fixes,
+    bot message-loss fix.
+ 14 Revenue rules changed to "delivered goods only" (5.3) across app, Telegram
+    and the Worker.
+ 15 This guide.
+##############################################################################
+ END OF HANDOFF GUIDE. If you change behaviour, update this guide too.
+##############################################################################
+-->
 <html lang="en">
 <head>
   <meta charset="UTF-8"/>
@@ -444,6 +1290,27 @@
     .inv-card{transition:transform .2s ease,border-color .2s ease}
     .inv-card:hover{transform:translateY(-2px);border-color:var(--amber-dim)}
 
+
+    /* ===== LIQUID GLASS SKIN (appearance only; delete this block to undo). No JS or data changes. ===== */
+    :root{--g-fill:rgba(255,255,255,.055);--g-hi:rgba(255,255,255,.26);--g-lo:rgba(0,0,0,.55);--g-rim:rgba(255,255,255,.11);--g-drop:0 8px 22px rgba(0,0,0,.45);--radius:16px}
+    :root.oled{--g-fill:rgba(255,255,255,.045);--g-hi:rgba(255,255,255,.2)}
+    :root.light{--g-fill:rgba(255,255,255,.62);--g-hi:#fff;--g-lo:rgba(60,60,40,.13);--g-rim:rgba(0,0,0,.09);--g-drop:0 6px 18px rgba(60,55,30,.13)}
+    body{background-image:radial-gradient(90% 45% at 0 0,rgba(245,158,11,.16),transparent 70%),radial-gradient(80% 45% at 100% 55%,rgba(59,130,246,.13),transparent 70%),radial-gradient(90% 40% at 20% 100%,rgba(34,197,94,.09),transparent 70%)}
+    .card,.stat-card,.chip,.btn{background-image:linear-gradient(165deg,var(--g-hi) -60%,var(--g-fill) 38%,transparent 70%,var(--g-fill) 115%);box-shadow:inset 0 1px 0 var(--g-hi),inset 0 -7px 12px -8px var(--g-lo),var(--g-drop)}
+    .card,.stat-card{background-color:var(--g-fill);border-color:var(--g-rim)}
+    .stat-card.amber{border-color:var(--amber-dim)}
+    .stat-card.green{border-color:rgba(34,197,94,.35)}
+    .stat-card.red{border-color:rgba(239,68,68,.35)}
+    .stat-card.blue{border-color:rgba(59,130,246,.35)}
+    .btn,.chip{border-radius:99px}
+    .btn-ghost,.btn-danger{background-color:var(--g-fill)}
+    .btn-amber,.btn-green{box-shadow:inset 0 2px 1px rgba(255,255,255,.45),inset 0 -8px 10px -6px rgba(0,0,0,.35),var(--g-drop);text-shadow:0 1px 1px rgba(0,0,0,.3)}
+    .topbar{background:var(--g-fill);border-bottom-color:var(--g-rim);box-shadow:inset 0 -1px 0 var(--g-rim),var(--g-drop)}
+    .bottomnav{margin:0 8px calc(8px + env(safe-area-inset-bottom,0px));border:1px solid var(--g-rim);border-radius:30px;padding:4px;background:linear-gradient(180deg,var(--g-hi) -70%,var(--g-fill) 45%,transparent),var(--bg2);box-shadow:inset 0 1px 0 var(--g-hi),inset 0 -8px 14px -10px var(--g-lo),var(--g-drop)}
+    .nav-item{border-radius:26px}
+    .nav-item.active{background:radial-gradient(120% 80% at 50% 0,var(--g-hi),transparent 60%),var(--amber-glow);box-shadow:inset 0 1px 0 var(--g-hi),inset 0 -6px 10px -6px var(--g-lo),0 3px 10px var(--g-lo)}
+    .nav-item.active::after{display:none}
+    input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{border-radius:12px;box-shadow:inset 0 2px 5px var(--g-lo),inset 0 -1px 0 var(--g-rim)}
   </style>
   
 </head>
@@ -5206,6 +6073,8 @@ async function init() {
   renderDashboard();
 }
 
+// HANDOFF GUIDE section 3: const/let declared BELOW this line are not initialised while init() runs.
+// Anything start-up needs must be defined above it, or called at the very end of the script (see loadTheme()).
 init();
 startNetMonitor();
 setTimeout(() => { try { tgProcessPending(); } catch (e) {} }, 5000);
@@ -6726,5 +7595,47 @@ loadTheme();
     <div id="pendingModalContent" style="max-height:70vh;overflow-y:auto"></div>
   </div>
 </div>
+<style id="lgr-css">
+/* REAL REFRACTION: bottom bar + sliding lens. Delete this style and the lgr script to undo. */
+.bottomnav{margin-top:-78px;background:none!important;box-shadow:none;border-color:transparent;isolation:auto;z-index:10}
+.page{padding-bottom:96px}
+.lgr{position:absolute;pointer-events:none;border-radius:999px;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),inset 0 -1px 1px rgba(255,255,255,.22),inset 0 0 14px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.35);-webkit-backdrop-filter:blur(10px) saturate(170%);backdrop-filter:blur(10px) saturate(170%)}
+.lgr-bar{inset:-1px;z-index:-1;background:color-mix(in srgb,var(--bg2) 42%,transparent)}
+.lgr-lens{top:4px;bottom:4px;left:0;z-index:0;background:var(--amber-glow);transition:transform .45s cubic-bezier(.3,1.45,.5,1),scale .2s}
+.lgr-lens.move{scale:1.12 1.18;z-index:2;background:rgba(255,255,255,.04)}
+.bottomnav .nav-item{position:relative;z-index:1}
+.bottomnav .nav-item.active{background:none;box-shadow:none;color:var(--amber)}
+</style>
+<script id="lgr-js">
+(function(){try{
+var nav=document.querySelector('.bottomnav');if(!nav)return;
+var real=/Chrome\//.test(navigator.userAgent),NS='http://www.w3.org/2000/svg';
+function el(t,a,p){var e=document.createElementNS(NS,t);for(var k in a)e.setAttribute(k,a[k]);p.appendChild(e);return e}
+var svg=el('svg',{width:0,height:0,'aria-hidden':'true',style:'position:absolute'},document.body);
+function map(w,h,bev){var c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d'),im=x.createImageData(w,h),r=h/2;
+for(var j=0;j<h;j++)for(var i=0;i<w;i++){var cx=Math.min(Math.max(i+.5,r),w-r),dx=i+.5-cx,dy=j+.5-r,l=Math.hypot(dx,dy)||1,t=Math.max(0,1-Math.max(0,r-l)/bev),m=t*t,o=(j*w+i)*4;
+im.data[o]=128-127*m*dx/l;im.data[o+1]=128-127*m*dy/l;im.data[o+2]=128;im.data[o+3]=255}
+x.putImageData(im,0,0);return c.toDataURL()}
+function glass(node,id,bev,scale,blur){var w=node.offsetWidth,h=node.offsetHeight;if(!real||!w||!h)return;
+var old=document.getElementById(id);if(old)old.remove();
+var f=el('filter',{id:id,x:0,y:0,width:w,height:h,filterUnits:'userSpaceOnUse','color-interpolation-filters':'sRGB'},svg);
+el('feImage',{href:map(w,h,bev),x:0,y:0,width:w,height:h,result:'m',preserveAspectRatio:'none'},f);
+el('feGaussianBlur',{in:'SourceGraphic',stdDeviation:blur,result:'b'},f);
+['1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0','0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0','0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0'].forEach(function(v,n){
+el('feDisplacementMap',{in:'b',in2:'m',scale:scale*(1+n*.12),xChannelSelector:'R',yChannelSelector:'G',result:'d'+n},f);
+el('feColorMatrix',{in:'d'+n,type:'matrix',values:v,result:'c'+n},f)});
+el('feBlend',{in:'c0',in2:'c1',mode:'screen',result:'rg'},f);el('feBlend',{in:'rg',in2:'c2',mode:'screen'},f);
+node.style.backdropFilter='url(#'+id+') saturate(170%)'}
+var bar=document.createElement('div'),lens=document.createElement('div');bar.className='lgr lgr-bar';lens.className='lgr lgr-lens';
+nav.appendChild(bar);nav.appendChild(lens);var timer;
+function place(){var a=nav.querySelector('.nav-item.active');if(!a)return;var w=a.offsetWidth+'px',t='translateX('+a.offsetLeft+'px)';
+if(lens.style.transform===t&&lens.style.width===w)return;
+var resized=lens.style.width!==w;lens.style.width=w;lens.style.transform=t;if(resized)glass(lens,'lgr-l',12,14,.2);
+lens.classList.add('move');clearTimeout(timer);timer=setTimeout(function(){lens.classList.remove('move')},260)}
+function build(){glass(bar,'lgr-b',24,54,1.6);lens.style.width='';place()}
+new MutationObserver(place).observe(nav,{subtree:true,attributes:true,attributeFilter:['class']});
+addEventListener('resize',build);build();
+}catch(e){console.warn('glass skipped',e)}})();
+</script>
 </body>
 </html>
